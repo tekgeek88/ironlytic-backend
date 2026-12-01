@@ -9,7 +9,7 @@ ENV ?= staging
 DB_USER    ?= ironlytic_development_user
 DB_PASSWORD ?= ironlytic_password
 DB_HOST    ?= localhost
-DB_PORT    ?= 5432
+DB_PORT    ?= 5433
 DB_NAME    ?= ironlytic_development
 DB_SSLMODE ?= disable
 

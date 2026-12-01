@@ -8,12 +8,12 @@ Use Go 1.25 or newer, Docker Compose and the golang-migrate CLI. From this repos
 
 ```sh
 cp -n .env.development.example .env.development
-docker compose up -d postgres
+docker compose --env-file .env.development up -d --wait postgres
 make migrate-up
 make run
 ```
 
-The development example configures port 8080 and a local HTTP session cookie. If you already have a local configuration, check its database target before applying migrations; for plain HTTP use `SESSION_COOKIE_NAME=ironlytic_session` and `COOKIE_SECURE=false`. The sibling web project's Vite dev server proxies API requests to port 8080.
+The API runs on port 8080. PostgreSQL is available to the Mac on `127.0.0.1:5433` and listens on port 5432 inside its container. For an existing local configuration, set `DB_PORT` in `.env.development` to a free host port. The Compose command above, the API and migrations all read that setting. For plain HTTP use `SESSION_COOKIE_NAME=ironlytic_session` and `COOKIE_SECURE=false`. The sibling web project's Vite dev server proxies API requests to port 8080.
 
 ## Verify with PostgreSQL
 

@@ -4,7 +4,12 @@ services:
     image: postgres:16
     container_name: ironlytic_postgres
     ports:
-      - "5432:5432"
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"']
+      interval: 2s
+      timeout: 3s
+      retries: 30
     environment:
       POSTGRES_DB: ironlytic_development
       POSTGRES_PASSWORD: ironlytic_password
