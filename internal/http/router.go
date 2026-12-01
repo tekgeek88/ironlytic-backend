@@ -11,6 +11,7 @@ import (
 	"github.com/tekgeek88/ironlytic-backend/internal/auth"
 	"github.com/tekgeek88/ironlytic-backend/internal/platform/db"
 	"github.com/tekgeek88/ironlytic-backend/internal/store"
+	"github.com/tekgeek88/ironlytic-backend/internal/workout"
 
 	"github.com/tekgeek88/ironlytic-backend/internal/config"
 	"github.com/tekgeek88/ironlytic-backend/internal/http/handlers"
@@ -85,7 +86,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *gin.Eng
 
 	app := api.Group("")
 	app.Use(middleware.RequireAuth())
-	// app.GET("/routines", ...)
+	workout.Register(app, pg.Pool)
 
 	return router
 }

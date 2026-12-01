@@ -34,6 +34,10 @@ func Load() Config {
 		getEnv("APP_HOST", "0.0.0.0"),
 		getEnv("APP_PORT", "8080"),
 	)
+	cookieName := "__Host-ironlytic_session"
+	if appEnv == "development" && !getEnvBool("COOKIE_SECURE", false) {
+		cookieName = "ironlytic_session"
+	}
 	return Config{
 		AppEnv:  appEnv,
 		AppAddr: appAddr,
@@ -45,7 +49,7 @@ func Load() Config {
 		DBPassword: getEnv("DB_PASSWORD", "postgres"),
 		DBSSLMode:  getEnv("DB_SSLMODE", "disable"),
 
-		SessionCookieName:  getEnv("SESSION_COOKIE_NAME", "__Host-ironlytic_session"),
+		SessionCookieName:  getEnv("SESSION_COOKIE_NAME", cookieName),
 		SessionTTLHours:    getEnvInt("SESSION_TTL_HOURS", 720),
 		CookieSecure:       getEnvBool("COOKIE_SECURE", false),
 		CookieSameSite:     getEnv("COOKIE_SAMESITE", "Lax"),

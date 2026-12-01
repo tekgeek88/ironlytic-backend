@@ -13,6 +13,21 @@ jobs:
     name: Run Tests and Verify Build
     runs-on: ubuntu-latest
 
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: workout_test
+          POSTGRES_PASSWORD: workout_test
+          POSTGRES_DB: workout_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+
     steps:
       # Step 1: Checkout the repository
       - name: Checkout code
@@ -42,6 +57,7 @@ jobs:
         run: go test ./... -v
         env:
           ENV: testing
+          IRONLYTIC_TEST_DATABASE_URL: postgres://workout_test:workout_test@localhost:${{ job.services.postgres.ports[5432] }}/workout_test?sslmode=disable
 
       # Step 6: Verify Build
       - name: Test Build

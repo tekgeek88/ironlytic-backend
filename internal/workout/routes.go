@@ -1,0 +1,278 @@
+package workout
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"github.com/gofrs/uuid/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/tekgeek88/ironlytic-backend/internal/domain"
+	"github.com/tekgeek88/ironlytic-backend/internal/http/middleware"
+)
+
+type problem struct {
+	status        int
+	code, message string
+}
+
+func (p problem) Error() string { return p.message }
+func invalid(msg string) error  { return problem{400, "invalid_workout", msg} }
+func conflict(msg string) error { return problem{409, "workout_conflict", msg} }
+
+type request struct {
+	ctx   context.Context
+	tx    pgx.Tx
+	owner uuid.UUID
+	id    string
+	slug  string
+}
+type action func(*gin.Context, request) (any, error)
+
+func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
+	route := func(method, path string, work action) {
+		group.Handle(method, path, func(c *gin.Context) {
+			c.Header("Cache-Control", "no-store")
+			user, ok := c.MustGet(middleware.CurrentUserKey).(*domain.User)
+			if !ok || user == nil {
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			ctx := c.Request.Context()
+			var result any
+			err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, "SELECT set_config('ironlytic.owner_id', $1, true)", user.ID.String()); err != nil {
+					return err
+				}
+				req := request{ctx, tx, user.ID, c.Param("workoutId"), c.Param("slug")}
+				if req.id != "" {
+					if _, err := uuid.FromString(req.id); err != nil {
+						return invalid("Invalid workout ID.")
+					}
+				}
+				var err error
+				result, err = work(c, req)
+				return err
+			})
+			if err == nil {
+				c.JSON(http.StatusOK, result)
+				return
+			}
+			p := problem{500, "workout_error", "The workout could not be saved or loaded. Please retry."}
+			if errors.Is(err, pgx.ErrNoRows) {
+				p = problem{404, "not_found", "Workout or exercise not found."}
+			} else if !errors.As(err, &p) {
+				_ = c.Error(err)
+			}
+			c.JSON(p.status, gin.H{"error": gin.H{"code": p.code, "message": p.message}})
+		})
+	}
+	route("GET", "/exercises", catalog)
+	route("GET", "/exercises/:slug/history", history)
+	route("GET", "/workouts", list)
+	route("PUT", "/workouts/:workoutId", start)
+	route("GET", "/workouts/:workoutId", detail)
+	route("DELETE", "/workouts/:workoutId", discardEmpty)
+	route("PUT", "/workouts/:workoutId/finish", finish)
+	route("PUT", "/workouts/:workoutId/exercises/:slug", addExercise)
+	route("PUT", "/workouts/:workoutId/exercises/:slug/sets/:setId", saveSet)
+}
+
+func (r request) lock() (bool, error) {
+	var open bool
+	err := r.tx.QueryRow(r.ctx, "SELECT ended_at IS NULL FROM workouts WHERE owner_id=$1 AND id=$2 FOR UPDATE", r.owner, r.id).Scan(&open)
+	return open, err
+}
+
+func start(c *gin.Context, r request) (any, error) {
+	var in struct {
+		Title        string
+		StartedAt    time.Time
+		TimeZone     string
+		BodyWeightLb *float64
+		RepeatId     string
+	}
+	if c.ShouldBindJSON(&in) != nil {
+		return nil, invalid("Enter a valid workout date and name.")
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	if in.Title == "" {
+		in.Title = "Workout"
+	}
+	if len([]rune(in.Title)) > 120 || (in.BodyWeightLb != nil && (*in.BodyWeightLb <= 0 || *in.BodyWeightLb >= 10000)) {
+		return nil, invalid("Check the name or body weight.")
+	}
+	if in.StartedAt.IsZero() {
+		in.StartedAt = time.Now()
+	}
+	if in.StartedAt.After(time.Now().Add(time.Minute)) {
+		return nil, invalid("Start time is in the future.")
+	}
+	if in.TimeZone == "" {
+		in.TimeZone = "UTC"
+	}
+	zone, err := time.LoadLocation(in.TimeZone)
+	if err != nil {
+		return nil, invalid("Unknown time zone.")
+	}
+	created, err := r.tx.Exec(r.ctx, `INSERT INTO workouts(owner_id,id,title,started_at,local_day,body_weight_lb,time_zone)
+        VALUES ($1,$2,$3,$4,$5::date,$6,$7) ON CONFLICT DO NOTHING`, r.owner, r.id, in.Title, in.StartedAt, in.StartedAt.In(zone).Format("2006-01-02"), in.BodyWeightLb, in.TimeZone)
+	if err != nil {
+		return nil, err
+	}
+	if created.RowsAffected() == 1 && in.RepeatId != "" {
+		source, parseErr := uuid.FromString(in.RepeatId)
+		if parseErr != nil {
+			return nil, invalid("Invalid workout to repeat.")
+		}
+		var sourceID string
+		err = r.tx.QueryRow(r.ctx, "SELECT id::text FROM workouts WHERE owner_id=$1 AND id=$2 AND ended_at IS NOT NULL", r.owner, source).Scan(&sourceID)
+		if err != nil {
+			return nil, err
+		}
+		_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_exercises(owner_id,workout_id,exercise_slug)
+            SELECT owner_id, $2, exercise_slug FROM workout_exercises WHERE owner_id=$1 AND workout_id=$3 ORDER BY position`, r.owner, r.id, source)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var id string
+	err = r.tx.QueryRow(r.ctx, `SELECT id::text FROM workouts WHERE owner_id=$1 AND (id=$2 OR ended_at IS NULL) ORDER BY (id=$2) DESC LIMIT 1`, r.owner, r.id).Scan(&id)
+	return gin.H{"id": id}, err
+}
+
+func finish(c *gin.Context, r request) (any, error) {
+	var in struct{ EndedAt *time.Time }
+	if c.ShouldBindJSON(&in) != nil {
+		return nil, invalid("Enter a valid end time.")
+	}
+	open, err := r.lock()
+	if err != nil {
+		return nil, err
+	}
+	if open {
+		empty, err := r.empty()
+		if err != nil {
+			return nil, err
+		}
+		if empty {
+			return nil, invalid("Record a set before finishing.")
+		}
+		end := time.Now()
+		if in.EndedAt != nil {
+			end = *in.EndedAt
+		}
+		if end.After(time.Now().Add(time.Minute)) {
+			return nil, invalid("End time is in the future.")
+		}
+		tag, err := r.tx.Exec(r.ctx, "UPDATE workouts SET ended_at=$3 WHERE owner_id=$1 AND id=$2 AND started_at <= $3", r.owner, r.id, end)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, invalid("End time must follow the start time.")
+		}
+	}
+	return gin.H{"id": r.id}, nil
+}
+
+func (r request) empty() (bool, error) {
+	var empty bool
+	err := r.tx.QueryRow(r.ctx, "SELECT NOT EXISTS (SELECT 1 FROM workout_sets WHERE owner_id=$1 AND workout_id=$2)", r.owner, r.id).Scan(&empty)
+	return empty, err
+}
+
+// Only unused drafts can be discarded by this endpoint.
+func discardEmpty(_ *gin.Context, r request) (any, error) {
+	open, err := r.lock()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gin.H{"id": r.id}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	empty, err := r.empty()
+	if err != nil {
+		return nil, err
+	}
+	if !open || !empty {
+		return nil, conflict("Only an empty active workout can be discarded.")
+	}
+	_, err = r.tx.Exec(r.ctx, "DELETE FROM workouts WHERE owner_id=$1 AND id=$2", r.owner, r.id)
+	return gin.H{"id": r.id}, err
+}
+
+func addExercise(_ *gin.Context, r request) (any, error) {
+	open, err := r.lock()
+	if err != nil {
+		return nil, err
+	}
+	if !open {
+		return nil, conflict("This workout is finished.")
+	}
+	var name string
+	err = r.tx.QueryRow(r.ctx, "SELECT name FROM exercise_catalog WHERE slug=$1", r.slug).Scan(&name)
+	if err != nil {
+		return nil, err
+	}
+	_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_exercises(owner_id,workout_id,exercise_slug) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, r.owner, r.id, r.slug)
+	return gin.H{"slug": r.slug}, err
+}
+
+type setInput struct {
+	WeightLb *float64
+	Reps     int
+	Kind     string
+	Note     string
+	Revision int
+}
+
+func saveSet(c *gin.Context, r request) (any, error) {
+	var in setInput
+	id, err := uuid.FromString(c.Param("setId"))
+	if err != nil {
+		return nil, invalid("Invalid set ID.")
+	}
+	if c.ShouldBindJSON(&in) != nil || in.WeightLb == nil || *in.WeightLb < 0 || *in.WeightLb >= 10000 || in.Reps < 1 || in.Reps > 999 ||
+		(in.Kind != "normal" && in.Kind != "warmup") || len([]rune(in.Note)) > 1000 || in.Revision < 0 {
+		return nil, invalid("Check the weight, reps, set type and note.")
+	}
+	open, err := r.lock()
+	if err != nil {
+		return nil, err
+	}
+	var exists bool
+	err = r.tx.QueryRow(r.ctx, "SELECT EXISTS (SELECT 1 FROM workout_exercises WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3)", r.owner, r.id, r.slug).Scan(&exists)
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, pgx.ErrNoRows
+	}
+	var revision int
+	var same bool
+	err = r.tx.QueryRow(r.ctx, `SELECT revision, (weight_lb=round($5::numeric,2) AND reps=$6 AND kind=$7 AND note=$8)
+        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note).Scan(&revision, &same)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		if !open || in.Revision != 0 {
+			return nil, conflict("Reopen the workout to check this set.")
+		}
+		_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note)
+		revision = 1
+	case err != nil:
+		return nil, err
+	case same: // A lost acknowledgement can be retried after the session was finished.
+	case revision != in.Revision:
+		return nil, conflict("This set changed. Reload it before editing.")
+	default:
+		err = r.tx.QueryRow(r.ctx, `UPDATE workout_sets SET weight_lb=$5,reps=$6,kind=$7,note=$8,revision=revision+1
+            WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note).Scan(&revision)
+	}
+	return gin.H{"id": id.String(), "revision": revision}, err
+}
