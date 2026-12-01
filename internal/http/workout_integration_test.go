@@ -162,6 +162,25 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 	if readPoints(owner)[0].Reps != 9 {
 		t.Fatal("correction did not reach progress")
 	}
+	request("DELETE", sets[0]+"?revision=2", "", nil, 401)
+	request("DELETE", sets[0]+"?revision=2", "", other, 404)
+	request("DELETE", sets[0]+"?revision=1", "", owner, 409)
+	if readPoints(owner)[0].Reps != 9 {
+		t.Fatal("rejected deletion changed the set")
+	}
+	request("DELETE", sets[0]+"?revision=2", "", owner, 200)
+	request("DELETE", sets[0]+"?revision=2", "", owner, 200)
+	points = readPoints(owner)
+	if len(points) != 2 || points[0].Day != "2025-05-08" {
+		t.Fatalf("deleted working set still affects progress: %+v", points)
+	}
+	var corrected details
+	if err := json.Unmarshal(request("GET", urls[0], "", owner, 200).Body.Bytes(), &corrected); err != nil {
+		t.Fatal(err)
+	}
+	if corrected.SetCount != 1 || len(corrected.Exercises) != 1 || len(corrected.Exercises[0].Sets) != 1 || corrected.Exercises[0].Sets[0].Reps != 2 {
+		t.Fatalf("expected only the warm-up to remain: %+v", corrected)
+	}
 	fresh := "/workouts/" + uuid.Must(uuid.NewV4()).String()
 	request("PUT", fresh, fmt.Sprintf(`{"repeatId":%q,"title":"Upper"}`, strings.TrimPrefix(urls[0], "/workouts/")), owner, 200)
 	var repeated details
@@ -171,6 +190,12 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 	if repeated.SetCount != 0 || len(repeated.Exercises) != 1 || len(repeated.Exercises[0].Sets) != 0 {
 		t.Fatalf("repeat: %+v", repeated)
 	}
+	set := fresh + "/exercises/hammer-curl/sets/" + uuid.Must(uuid.NewV4()).String()
+	body := `{"weightLb":35,"reps":8,"kind":"normal"}`
+	request("PUT", set, body, owner, 200)
+	request("DELETE", set, "", owner, 400)
+	request("DELETE", set+"?revision=1", "", owner, 200)
+	request("PUT", set, body, owner, 409)
 	request("PUT", fresh+"/finish", "{}", owner, 400)
 	request("DELETE", fresh, "", owner, 200)
 	request("DELETE", fresh, "", owner, 200)

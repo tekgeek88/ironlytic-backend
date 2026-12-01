@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -80,6 +81,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	route("PUT", "/workouts/:workoutId/finish", finish)
 	route("PUT", "/workouts/:workoutId/exercises/:slug", addExercise)
 	route("PUT", "/workouts/:workoutId/exercises/:slug/sets/:setId", saveSet)
+	route("DELETE", "/workouts/:workoutId/exercises/:slug/sets/:setId", deleteSet)
 }
 
 func (r request) lock() (bool, error) {
@@ -262,9 +264,17 @@ func saveSet(c *gin.Context, r request) (any, error) {
 		if !open || in.Revision != 0 {
 			return nil, conflict("Reopen the workout to check this set.")
 		}
-		_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note)
-		revision = 1
+		tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note)
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE NOT EXISTS (
+                SELECT 1 FROM deleted_workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4
+            )`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note)
+		if err != nil {
+			return nil, err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil, conflict("This set was deleted. Reload the workout before logging another set.")
+		}
+		return gin.H{"id": id.String(), "revision": 1}, nil
 	case err != nil:
 		return nil, err
 	case same: // A lost acknowledgement can be retried after the session was finished.
@@ -275,4 +285,36 @@ func saveSet(c *gin.Context, r request) (any, error) {
             WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note).Scan(&revision)
 	}
 	return gin.H{"id": id.String(), "revision": revision}, err
+}
+
+func deleteSet(c *gin.Context, r request) (any, error) {
+	id, err := uuid.FromString(c.Param("setId"))
+	if err != nil {
+		return nil, invalid("Invalid set ID.")
+	}
+	revision, err := strconv.Atoi(c.Query("revision"))
+	if err != nil || revision < 1 {
+		return nil, invalid("A saved set revision is required.")
+	}
+	if _, err := r.lock(); err != nil {
+		return nil, err
+	}
+	var current int
+	err = r.tx.QueryRow(r.ctx, `SELECT revision FROM workout_sets
+        WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, r.owner, r.id, r.slug, id).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gin.H{"id": id}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current != revision {
+		return nil, conflict("This set changed. Refresh the workout before deleting it.")
+	}
+	_, err = r.tx.Exec(r.ctx, `WITH removed AS (
+            DELETE FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4
+            RETURNING owner_id,workout_id,exercise_slug,id
+        ) INSERT INTO deleted_workout_sets(owner_id,workout_id,exercise_slug,id)
+        SELECT owner_id,workout_id,exercise_slug,id FROM removed`, r.owner, r.id, r.slug, id)
+	return gin.H{"id": id}, err
 }
