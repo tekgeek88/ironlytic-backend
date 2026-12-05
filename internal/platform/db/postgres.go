@@ -15,7 +15,7 @@ type Postgres struct {
 func NewPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse postgres config: %w", err)
+		return nil, fmt.Errorf("invalid PostgreSQL connection settings")
 	}
 
 	cfg.MaxConns = 10
@@ -36,10 +36,43 @@ func NewPostgres(ctx context.Context, dsn string) (*Postgres, error) {
 		pool.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
+	if err := CheckRuntimeRole(pingCtx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
 
 	return &Postgres{
 		Pool: pool,
 	}, nil
+}
+
+// CheckRuntimeRole prevents the API from starting under the bootstrap login or
+// before the owner policies have been installed in its active schema.
+func CheckRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
+	var restricted, protected bool
+	err := pool.QueryRow(ctx, `SELECT
+        NOT (r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication)
+        AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
+        AND NOT has_schema_privilege(current_schema(),'CREATE')
+        AND NOT has_database_privilege(current_database(),'CREATE'),
+        (SELECT count(*)=12 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
+              AND has_table_privilege(c.oid,'SELECT') AND NOT has_table_privilege(c.oid,'TRUNCATE')
+              AND NOT has_table_privilege(c.oid,'TRIGGER'))
+         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+         WHERE n.nspname=current_schema() AND c.relkind='r' AND c.relname IN (
+             'users','sessions','workouts','workout_exercises','workout_sets','deleted_workout_sets',
+             'exercise_categories','exercise_catalog','routines','routine_exercises','workout_targets','workout_target_completions'))
+        FROM pg_roles r WHERE r.rolname=current_user`).Scan(&restricted, &protected)
+	if err != nil {
+		return fmt.Errorf("verify PostgreSQL runtime role: %w", err)
+	}
+	if !restricted {
+		return fmt.Errorf("API requires a dedicated non-owner database login without elevated privileges or role memberships; configure the runtime credentials")
+	}
+	if !protected {
+		return fmt.Errorf("API tables require forced row security, separate ownership and restricted table grants; apply migrations and runtime grants using the migration login")
+	}
+	return nil
 }
 
 func (p *Postgres) Close() {

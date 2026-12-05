@@ -1,19 +1,7 @@
-# Load .env.development only if it exists
-ifneq ("$(wildcard .env.development)","")
-  include .env.development
-  export
-endif
-
 # ---------- Environment / DB ----------
-ENV ?= staging
-DB_USER    ?= ironlytic_development_user
-DB_PASSWORD ?= ironlytic_password
-DB_HOST    ?= localhost
-DB_PORT    ?= 5433
-DB_NAME    ?= ironlytic_development
-DB_SSLMODE ?= disable
-
-DATABASE_URL := postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)?sslmode=$(DB_SSLMODE)
+# The Go API and database tools load their own files. Do not evaluate secrets
+# as Make expressions or pass schema-owner credentials to the application.
+ENV ?= development
 
 MIGRATE_DIR := ./migrations
 
@@ -35,7 +23,7 @@ LD_FLAGS := -X '$(VERSION_PKG).Version=$(VERSION)' \
             -X '$(VERSION_PKG).GoEnv=$(ENV)'
 
 .PHONY: run dev debug build tidy fmt clean \
-        migrate-up migrate-down migrate-new print-db-url seed truncate reset-db
+        db-configure db-provision db-grants migrate-up migrate-down migrate-new print-db-url seed truncate reset-db
 
 run:
 	@echo "Running $(APP_NAME) VERSION=$(VERSION) COMMIT=$(COMMIT) ENV=$(ENV)"
@@ -64,32 +52,33 @@ clean:
 	@rm -rf bin
 
 # ---------- Migrations (requires migrate CLI) ----------
+db-configure:
+	@python3 scripts/database.py configure
+
+db-provision:
+	@python3 scripts/database.py provision
+
+db-grants:
+	@python3 scripts/database.py grants
+
 migrate-up:
-	migrate -path $(MIGRATE_DIR) -database "$(DATABASE_URL)" up
+	@python3 scripts/database.py up
 
 migrate-down:
-	migrate -path $(MIGRATE_DIR) -database "$(DATABASE_URL)" down 1
+	@python3 scripts/database.py down
 
 migrate-new:
 	@read -p "Enter migration name: " name; \
 	migrate create -ext sql -dir $(MIGRATE_DIR) -seq $$name
 
 print-db-url:
-	@echo "DATABASE_URL = $(DATABASE_URL)"
+	@python3 scripts/database.py address
 
 # ---------- Seed helpers ----------
 seed:
-	docker run --rm \
-		--network host \
-		-v $(PWD)/seed:/seed \
-		postgres:16 \
-		sh -c 'psql "$(DATABASE_URL)" -f /seed/seed.sql'
+	@python3 scripts/database.py seed
 
 truncate:
-	docker run --rm \
-		--network host \
-		-v $(PWD)/seed:/seed \
-		postgres:16 \
-		sh -c 'psql "$(DATABASE_URL)" -f /seed/truncate.sql'
+	@python3 scripts/database.py truncate
 
 reset-db: truncate seed

@@ -8,6 +8,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"github.com/tekgeek88/ironlytic-backend/internal/account"
 	"github.com/tekgeek88/ironlytic-backend/internal/auth"
 	"github.com/tekgeek88/ironlytic-backend/internal/platform/db"
 	"github.com/tekgeek88/ironlytic-backend/internal/store"
@@ -86,6 +87,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *gin.Eng
 
 	app := api.Group("")
 	app.Use(middleware.RequireAuth())
+	account.Register(app, pg.Pool, sessionCfg)
 	workout.Register(app, pg.Pool)
 
 	return router

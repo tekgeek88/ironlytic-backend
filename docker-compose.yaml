@@ -10,10 +10,9 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+    env_file: .env.db-admin
     environment:
-      POSTGRES_DB: ironlytic_development
-      POSTGRES_PASSWORD: ironlytic_password
-      POSTGRES_USER: ironlytic_development_user
+      POSTGRES_DB: ${DB_NAME:-ironlytic_development}
     volumes:
       - ironlytic_pg_data:/var/lib/postgresql/data
 

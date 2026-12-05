@@ -1,0 +1,166 @@
+package http_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/gofrs/uuid/v5"
+)
+
+func TestRoutineRotationAndPerformedTargets(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner, other := register("routine-owner@example.test"), register("routine-other@example.test")
+	id := func() string { return uuid.Must(uuid.NewV4()).String() }
+	decode := func(res *httptest.ResponseRecorder, v any) {
+		t.Helper()
+		if err := json.Unmarshal(res.Body.Bytes(), v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type target struct {
+		ID, CompletedSetID, Kind string
+		WeightLb                 float64
+		Reps, DurationSec        int
+		DistanceM                float64
+	}
+	type exercise struct {
+		Slug    string
+		Targets []target
+		Sets    []struct{ ID string }
+	}
+	type routine struct {
+		ID, Name  string
+		Exercises []exercise
+	}
+	routines := func(who *http.Cookie) (string, []routine) {
+		t.Helper()
+		var got struct {
+			NextRoutineID string
+			Routines      []routine
+		}
+		decode(request("GET", "/routines", "", who, 200), &got)
+		return got.NextRoutineID, got.Routines
+	}
+	workout := func(path string) (int, []exercise) {
+		t.Helper()
+		var got struct {
+			SetCount  int
+			Exercises []exercise
+		}
+		decode(request("GET", path, "", owner, 200), &got)
+		return got.SetCount, got.Exercises
+	}
+	upperID, cardioID := id(), id()
+	upper := `{"name":"Upper","exercises":[{"slug":"hammer-curl","targets":[{"kind":"normal","weightLb":25,"reps":8},{"kind":"normal","weightLb":25,"reps":8},{"kind":"normal","weightLb":25,"reps":8}]}]}`
+	cardio := `{"name":"Cardio","exercises":[{"slug":"rowing-machine","targets":[{"kind":"normal","durationSec":90,"distanceM":250}]},{"slug":"side-plank","targets":[{"durationSec":30,"side":"left"}]}]}`
+	request("GET", "/routines", "", nil, 401)
+	request("PUT", "/routines/"+upperID, upper, owner, 200)
+	request("PUT", "/routines/"+upperID, upper, owner, 200)
+	request("PUT", "/routines/"+upperID, cardio, owner, 409)
+	request("PUT", "/routines/"+cardioID, cardio, owner, 200)
+	request("PUT", "/routines/"+id(), `{"name":"Bad","exercises":[{"slug":"crunch","targets":[{"weightLb":25}]}]}`, owner, 400)
+	if next, rs := routines(owner); next != upperID || len(rs) != 2 || len(rs[0].Exercises[0].Targets) != 3 {
+		t.Fatalf("unexpected initial rotation: %s %+v", next, rs)
+	}
+	if _, rs := routines(other); len(rs) != 0 {
+		t.Fatal("other account saw routines")
+	}
+	startRoutine := func(routineID string) string { return fmt.Sprintf(`{"routineId":%q}`, routineID) }
+	path := "/workouts/" + id()
+	request("PUT", path, startRoutine(upperID), other, 404)
+	request("PUT", path, startRoutine(upperID), owner, 200)
+	request("PUT", path, startRoutine(upperID), owner, 200)
+	request("PUT", path, startRoutine(cardioID), owner, 409)
+	request("PUT", "/workouts/"+id(), startRoutine(cardioID), owner, 409)
+	request("PUT", path+"/finish", "{}", owner, 400)
+	n, ex := workout(path)
+	if n != 0 || len(ex) != 1 || len(ex[0].Targets) != 3 || len(ex[0].Sets) != 0 {
+		t.Fatalf("expected 3 planned and zero recorded: %d %+v", n, ex)
+	}
+	actual := func(targetID string, reps int) string {
+		return fmt.Sprintf(`{"targetId":%q,"weightLb":25,"reps":%d,"kind":"normal"}`, targetID, reps)
+	}
+	first, second := id(), id()
+	prefix := path + "/exercises/hammer-curl/sets/"
+	request("PUT", prefix+first, actual(ex[0].Targets[0].ID, 8), owner, 200)
+	request("PUT", prefix+first, actual(ex[0].Targets[0].ID, 8), owner, 200)
+	request("PUT", prefix+id(), actual(ex[0].Targets[0].ID, 8), owner, 409)
+	request("PUT", prefix+first, actual(ex[0].Targets[1].ID, 8), owner, 409)
+	request("PUT", prefix+id(), actual(id(), 8), owner, 409)
+	request("PUT", prefix+second, actual(ex[0].Targets[1].ID, 6), owner, 200)
+	request("DELETE", prefix+second+"?revision=1", "", owner, 200)
+	request("PUT", prefix+second, actual(ex[0].Targets[1].ID, 6), owner, 409)
+	second = id()
+	request("PUT", prefix+second, actual(ex[0].Targets[1].ID, 6), owner, 200)
+	n, ex = workout(path)
+	if n != 2 || ex[0].Targets[0].CompletedSetID != first || ex[0].Targets[1].CompletedSetID != second || ex[0].Targets[2].CompletedSetID != "" {
+		t.Fatalf("unexpected completions: %d %+v", n, ex)
+	}
+	request("PUT", path+"/finish", "{}", owner, 200)
+	if next, rs := routines(owner); next != cardioID || rs[0].Exercises[0].Targets[1].Reps != 8 {
+		t.Fatalf("finished routine changed blueprint or rotation: %s %+v", next, rs)
+	}
+	// Finishing an independent session doesn't advance the routine rotation.
+	independent := "/workouts/" + id()
+	request("PUT", independent, `{"title":"Bonus"}`, owner, 200)
+	request("PUT", independent+"/exercises/crunch", "{}", owner, 200)
+	request("PUT", independent+"/exercises/crunch/sets/"+id(), `{"reps":10,"kind":"normal"}`, owner, 200)
+	request("PUT", independent+"/finish", "{}", owner, 200)
+	if next, _ := routines(owner); next != cardioID {
+		t.Fatalf("independent session unexpectedly advanced rotation to %s", next)
+	}
+	cardioWorkout := "/workouts/" + id()
+	request("PUT", cardioWorkout, startRoutine(cardioID), owner, 200)
+	_, ex = workout(cardioWorkout)
+	if len(ex) != 2 || ex[0].Slug != "rowing-machine" || ex[0].Targets[0].DurationSec != 90 || ex[0].Targets[0].DistanceM != 250 || ex[1].Slug != "side-plank" {
+		t.Fatalf("wrong typed planned exercise order: %+v", ex)
+	}
+	request("PUT", cardioWorkout+"/exercises/rowing-machine/sets/"+id(), fmt.Sprintf(`{"kind":"normal","targetId":%q,"durationSec":88,"distanceM":255}`, ex[0].Targets[0].ID), owner, 200)
+	request("PUT", cardioWorkout+"/finish", "{}", owner, 200)
+	if next, _ := routines(owner); next != upperID {
+		t.Fatal("rotation failed to wrap")
+	}
+	// Copy actual performed values, excluding the skipped third row.
+	sourceID := path[len("/workouts/"):]
+	copyID := id()
+	source := fmt.Sprintf(`{"sourceWorkoutId":%q}`, sourceID)
+	request("PUT", "/routines/"+copyID, source, other, 404)
+	request("PUT", "/routines/"+copyID, source, owner, 200)
+	request("PUT", "/routines/"+copyID, source, owner, 200)
+	_, rs := routines(owner)
+	if len(rs) != 3 || rs[2].Name != "Upper" || len(rs[2].Exercises[0].Targets) != 2 || rs[2].Exercises[0].Targets[1].Reps != 6 {
+		t.Fatalf("copied targets: %+v", rs)
+	}
+	again := "/workouts/" + id()
+	request("PUT", again, startRoutine(upperID), owner, 200)
+	n, ex = workout(again)
+	if n != 0 || len(ex[0].Targets) != 3 || ex[0].Targets[1].Reps != 8 || ex[0].Targets[0].CompletedSetID != "" {
+		t.Fatalf("unexpected repeated routine: %d %+v", n, ex)
+	}
+}
+
+func TestRoutinePrivateDefinitionsAndArchivedStarts(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner, other := register("routines-archive@example.test"), register("routines-foreign@example.test")
+	id := func() string { return uuid.Must(uuid.NewV4()).String() }
+	var ex struct{ Slug string }
+	res := request("POST", "/exercises", `{"name":"Cable Supinated Curls","categoryId":"biceps","trackingType":"weight_reps"}`, owner, 200)
+	if err := json.Unmarshal(res.Body.Bytes(), &ex); err != nil || ex.Slug == "" {
+		t.Fatalf("invalid private definition: %+v, %v", ex, err)
+	}
+	routineID := id()
+	path := "/routines/" + routineID
+	body := fmt.Sprintf(`{"name":"Custom curls","exercises":[{"slug":%q,"targets":[{"reps":8}]}]}`, ex.Slug)
+	request("PUT", path, body, other, 404)
+	request("PUT", path, body, owner, 200)
+	request("PATCH", "/exercises/"+ex.Slug, `{"archived":true}`, owner, 200)
+	workoutPath := "/workouts/" + id()
+	start := fmt.Sprintf(`{"routineId":%q}`, routineID)
+	request("PUT", workoutPath, start, owner, 409)
+	request("GET", workoutPath, "", owner, 404)
+	request("PATCH", "/exercises/"+ex.Slug, `{"archived":false}`, owner, 200)
+	request("PUT", workoutPath, start, owner, 200)
+}

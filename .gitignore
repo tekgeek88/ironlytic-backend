@@ -33,4 +33,5 @@ go.work.sum
 # env file
 .env
 .env.development
+.env.db-admin
 

@@ -7,10 +7,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const exerciseJSON = "jsonb_build_object('slug',e.slug,'name',e.name,'category',e.category,'loadLabel',e.load_label)"
 const summaryJSON = `jsonb_build_object(
     'id',w.id, 'title',w.title, 'day',w.local_day, 'timeZone',w.time_zone, 'startedAt',w.started_at,
-    'endedAt',w.ended_at, 'bodyWeightLb',w.body_weight_lb,
+    'endedAt',w.ended_at, 'bodyWeightLb',w.body_weight_lb, 'routineId',w.routine_id,
     'setCount',(SELECT count(*) FROM workout_sets s WHERE (s.owner_id,s.workout_id)=(w.owner_id,w.id)))`
 
 func (r request) readMany(sql string, args ...any) ([]json.RawMessage, error) {
@@ -21,21 +20,18 @@ func (r request) readMany(sql string, args ...any) ([]json.RawMessage, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[json.RawMessage])
 }
 
-func catalog(_ *gin.Context, r request) (any, error) {
-	return r.readMany("SELECT " + exerciseJSON + " FROM exercise_catalog e ORDER BY e.category,e.name")
-}
-
 func list(_ *gin.Context, r request) (any, error) {
 	return r.readMany("SELECT "+summaryJSON+" FROM workouts w WHERE w.owner_id=$1 ORDER BY w.started_at DESC,w.id", r.owner)
 }
 
 func detail(_ *gin.Context, r request) (any, error) {
 	const sql = "SELECT " + summaryJSON + ` || jsonb_build_object('exercises',COALESCE((
-        SELECT jsonb_agg(` + exerciseJSON + ` || jsonb_build_object('sets',COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'kind',s.kind,'note',s.note,'revision',s.revision) ORDER BY s.position)
+        SELECT jsonb_agg(` + exerciseJSON + ` || ` + exerciseTargetsJSON + ` || jsonb_build_object('sets',COALESCE((
+            SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'revision',s.revision) ORDER BY s.position)
             FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
         ),'[]'::jsonb)) ORDER BY x.position)
-        FROM workout_exercises x JOIN exercise_catalog e ON e.slug=x.exercise_slug
+        FROM workout_exercises x JOIN exercise_catalog e ON e.slug=x.exercise_slug AND (e.owner_id IS NULL OR e.owner_id=x.owner_id)
+        JOIN exercise_categories c ON c.id=e.category_id
         WHERE (x.owner_id,x.workout_id)=(w.owner_id,w.id)
     ),'[]'::jsonb))
     FROM workouts w WHERE w.owner_id=$1 AND w.id=$2`
@@ -45,14 +41,24 @@ func detail(_ *gin.Context, r request) (any, error) {
 }
 
 func history(_ *gin.Context, r request) (any, error) {
-	var exercise json.RawMessage
-	err := r.tx.QueryRow(r.ctx, "SELECT "+exerciseJSON+" FROM exercise_catalog e WHERE e.slug=$1", r.slug).Scan(&exercise)
+	exercise, err := r.exerciseDefinition(r.slug)
 	if err != nil {
 		return nil, err
 	}
-	points, err := r.readMany(`SELECT jsonb_build_object('workoutId',w.id,'title',w.title,'day',w.local_day,'weightLb',s.weight_lb,'reps',max(s.reps))
-        FROM workout_sets s JOIN workouts w ON (w.owner_id,w.id)=(s.owner_id,s.workout_id)
-        WHERE w.owner_id=$1 AND s.exercise_slug=$2 AND w.ended_at IS NOT NULL AND s.kind='normal'
-        GROUP BY w.owner_id,w.id,s.weight_lb ORDER BY w.started_at,w.id,s.weight_lb DESC`, r.owner, r.slug)
+	points, err := r.readMany(`WITH working AS (
+            SELECT w.id,w.title,w.local_day,w.started_at,s.weight_lb,s.reps,s.side,
+                CASE WHEN e.tracking_type='cardio' THEN sum(s.duration_sec) OVER session ELSE s.duration_sec END AS seconds,
+                CASE WHEN e.tracking_type='cardio' AND count(s.distance_m) OVER session = count(*) OVER session
+                     THEN sum(s.distance_m) OVER session END AS meters,
+                row_number() OVER (PARTITION BY w.id,s.weight_lb ORDER BY s.reps DESC NULLS LAST,s.duration_sec DESC NULLS LAST,s.position) AS rank
+            FROM workout_sets s
+            JOIN workouts w ON (w.owner_id,w.id)=(s.owner_id,s.workout_id)
+            JOIN exercise_catalog e ON e.slug=s.exercise_slug
+            WHERE w.owner_id=$1 AND s.exercise_slug=$2 AND w.ended_at IS NOT NULL AND s.kind='normal'
+            WINDOW session AS (PARTITION BY w.id)
+        )
+        SELECT jsonb_build_object('workoutId',id,'title',title,'day',local_day,'weightLb',weight_lb,'reps',reps,
+            'durationSec',seconds,'distanceM',meters,'side',side)
+        FROM working WHERE rank=1 ORDER BY started_at,id,weight_lb DESC`, r.owner, r.slug)
 	return gin.H{"exercise": exercise, "points": points}, err
 }

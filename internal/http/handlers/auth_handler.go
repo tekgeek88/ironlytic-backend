@@ -114,7 +114,10 @@ func (h *AuthHandler) Login(c *gin.Context) {
 func (h *AuthHandler) Logout(c *gin.Context) {
 	raw, ok := auth.ReadSessionCookie(c.Request, h.sc.CookieName)
 	if ok {
-		_ = h.svc.Logout(c.Request.Context(), raw)
+		if err := h.svc.Logout(c.Request.Context(), raw); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": gin.H{"code": "logout_failed", "message": "Could not sign out. Please retry."}})
+			return
+		}
 	}
 	auth.ClearSessionCookie(c.Writer, h.sc)
 	c.Status(http.StatusNoContent)
@@ -141,10 +144,12 @@ func publicUser(u *domain.User) gin.H {
 		return gin.H{}
 	}
 	return gin.H{
-		"id":          u.ID.String(),
-		"email":       u.Email,
-		"displayName": u.DisplayName,
-		"createdAt":   u.CreatedAt,
+		"id":           u.ID.String(),
+		"email":        u.Email,
+		"displayName":  u.DisplayName,
+		"createdAt":    u.CreatedAt,
+		"weightUnit":   u.WeightUnit,
+		"distanceUnit": u.DistanceUnit,
 	}
 }
 

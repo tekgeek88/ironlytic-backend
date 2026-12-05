@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,7 +26,8 @@ import (
 
 // Set IRONLYTIC_TEST_DATABASE_URL to a disposable PostgreSQL database to exercise
 // the actual router, session cookies, versioned migrations, and workout queries.
-func TestWorkoutHistoryPersistence(t *testing.T) {
+func newIsolatedRuntimeDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
 	dsn := os.Getenv("IRONLYTIC_TEST_DATABASE_URL")
 	if dsn == "" {
 		t.Skip("requires a PostgreSQL test database")
@@ -34,16 +37,18 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer admin.Close()
-	schema := pgx.Identifier{"workout_test_" + strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")}.Sanitize()
+	t.Cleanup(admin.Close)
+	key := strings.ReplaceAll(uuid.Must(uuid.NewV4()).String(), "-", "")
+	schemaName := "workout_test_" + key
+	schema := pgx.Identifier{schemaName}.Sanitize()
 	if _, err = admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
 	}
-	defer func() {
+	t.Cleanup(func() {
 		if _, err := admin.Exec(ctx, "DROP SCHEMA "+schema+" CASCADE"); err != nil {
 			t.Error(err)
 		}
-	}()
+	})
 	settings, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +58,7 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pool.Close()
+	t.Cleanup(pool.Close)
 	migrations, err := filepath.Glob("../../migrations/*.up.sql")
 	if err != nil || len(migrations) < 3 {
 		t.Fatalf("migrations: %v %v", migrations, err)
@@ -67,6 +72,52 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
+	// Provision and connect using a distinct login to exercise schema grants,
+	// real session credentials, and forced owner policies throughout HTTP tests.
+	role := "ironlytic_test_" + key
+	quotedRole := pgx.Identifier{role}.Sanitize()
+	secret := uuid.Must(uuid.NewV4()).String()
+	t.Cleanup(func() {
+		var exists bool
+		if err := admin.QueryRow(ctx, "SELECT EXISTS(SELECT FROM pg_roles WHERE rolname=$1)", role).Scan(&exists); err != nil {
+			t.Error(err)
+			return
+		}
+		if !exists {
+			return
+		}
+		if _, err := admin.Exec(ctx, "DROP OWNED BY "+quotedRole+"; DROP ROLE "+quotedRole); err != nil {
+			t.Error(err)
+		}
+	})
+	conn := settings.ConnConfig
+	cmd := exec.Command("python3", "../../scripts/database.py", "provision")
+	cmd.Env = append(os.Environ(), "DB_HOST="+conn.Host, "DB_PORT="+strconv.Itoa(int(conn.Port)), "DB_NAME="+conn.Database,
+		"DB_SCHEMA="+schemaName, "DB_USER="+role, "DB_PASSWORD="+secret, "DB_ADMIN_USER="+conn.User, "DB_ADMIN_PASSWORD="+conn.Password)
+	if conn.TLSConfig == nil {
+		cmd.Env = append(cmd.Env, "DB_SSLMODE=disable")
+	} else {
+		cmd.Env = append(cmd.Env, "DB_SSLMODE=require")
+	}
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("provision disposable runtime login: %v: %s", err, output)
+	}
+	runtimeCfg := settings.Copy()
+	runtimeCfg.ConnConfig.User, runtimeCfg.ConnConfig.Password = role, secret
+	runtimePool, err := pgxpool.NewWithConfig(ctx, runtimeCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(runtimePool.Close)
+	if err := db.CheckRuntimeRole(ctx, runtimePool); err != nil {
+		t.Fatal(err)
+	}
+	return runtimePool
+}
+
+func newWorkoutTestAPI(t *testing.T) (func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, func(string) *http.Cookie) {
+	t.Helper()
+	pool := newIsolatedRuntimeDB(t)
 	router := api.NewRouter(config.Config{SessionCookieName: "ironlytic_test", SessionTTLHours: 1, CORSAllowedOrigins: []string{"http://localhost"}}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
 	request := func(method, path, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
 		t.Helper()
@@ -90,7 +141,15 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 		}
 		return cookies[0]
 	}
+	return request, register
+}
+
+func TestWorkoutHistoryPersistence(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
 	owner, other := register("lifter@example.test"), register("second@example.test")
+	t.Run("measured sets and progress", func(t *testing.T) {
+		testWorkoutMeasurements(t, request, register("measurements@example.test"))
+	})
 	request("GET", "/workouts", "", nil, 401)
 	if res := request("GET", "/workouts", "", owner, 200); strings.TrimSpace(res.Body.String()) != "[]" {
 		t.Fatalf("new account log: %s", res.Body.String())
@@ -128,13 +187,15 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 		request("PUT", workout+"/finish", fmt.Sprintf(`{"endedAt":"2025-05-%02dT14:30:00Z"}`, 1+i*7), owner, 200)
 	}
 	readPoints := func(cookie *http.Cookie) []struct {
-		WeightLb, Reps int
-		Day            string
+		WeightLb float64
+		Reps     int
+		Day      string
 	} {
 		var out struct {
 			Points []struct {
-				WeightLb, Reps int
-				Day            string
+				WeightLb float64
+				Reps     int
+				Day      string
 			}
 		}
 		if err := json.Unmarshal(request("GET", "/exercises/hammer-curl/history", "", cookie, 200).Body.Bytes(), &out); err != nil {
@@ -147,7 +208,7 @@ func TestWorkoutHistoryPersistence(t *testing.T) {
 		t.Fatalf("expected three workouts, got %+v", points)
 	}
 	for i, p := range points {
-		if p.WeightLb != weights[i] || p.Reps != reps[i] || p.Day != fmt.Sprintf("2025-05-%02d", 1+i*7) {
+		if p.WeightLb != float64(weights[i]) || p.Reps != reps[i] || p.Day != fmt.Sprintf("2025-05-%02d", 1+i*7) {
 			t.Fatalf("unexpected point %d: %+v", i, p)
 		}
 	}

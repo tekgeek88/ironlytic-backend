@@ -72,7 +72,9 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 			c.JSON(p.status, gin.H{"error": gin.H{"code": p.code, "message": p.message}})
 		})
 	}
-	route("GET", "/exercises", catalog)
+	registerCatalog(route)
+	route("GET", "/routines", listRoutines)
+	route("PUT", "/routines/:routineId", createRoutine)
 	route("GET", "/exercises/:slug/history", history)
 	route("GET", "/workouts", list)
 	route("PUT", "/workouts/:workoutId", start)
@@ -97,11 +99,28 @@ func start(c *gin.Context, r request) (any, error) {
 		TimeZone     string
 		BodyWeightLb *float64
 		RepeatId     string
+		RoutineID    string
 	}
 	if c.ShouldBindJSON(&in) != nil {
 		return nil, invalid("Enter a valid workout date and name.")
 	}
 	in.Title = strings.TrimSpace(in.Title)
+	var routineID *uuid.UUID
+	if in.RoutineID != "" {
+		id, err := uuid.FromString(in.RoutineID)
+		if err != nil || in.RepeatId != "" {
+			return nil, invalid("Select one valid routine to start.")
+		}
+		routineID = &id
+		var name string
+		err = r.tx.QueryRow(r.ctx, "SELECT name FROM routines WHERE owner_id=$1 AND id=$2", r.owner, id).Scan(&name)
+		if err != nil {
+			return nil, err
+		}
+		if in.Title == "" {
+			in.Title = name
+		}
+	}
 	if in.Title == "" {
 		in.Title = "Workout"
 	}
@@ -121,10 +140,13 @@ func start(c *gin.Context, r request) (any, error) {
 	if err != nil {
 		return nil, invalid("Unknown time zone.")
 	}
-	created, err := r.tx.Exec(r.ctx, `INSERT INTO workouts(owner_id,id,title,started_at,local_day,body_weight_lb,time_zone)
-        VALUES ($1,$2,$3,$4,$5::date,$6,$7) ON CONFLICT DO NOTHING`, r.owner, r.id, in.Title, in.StartedAt, in.StartedAt.In(zone).Format("2006-01-02"), in.BodyWeightLb, in.TimeZone)
+	created, err := r.tx.Exec(r.ctx, `INSERT INTO workouts(owner_id,id,title,started_at,local_day,body_weight_lb,time_zone,routine_id)
+        VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8) ON CONFLICT DO NOTHING`, r.owner, r.id, in.Title, in.StartedAt, in.StartedAt.In(zone).Format("2006-01-02"), in.BodyWeightLb, in.TimeZone, routineID)
 	if err != nil {
 		return nil, err
+	}
+	if routineID != nil {
+		return r.startRoutine(*routineID, created.RowsAffected() == 1)
 	}
 	if created.RowsAffected() == 1 && in.RepeatId != "" {
 		source, parseErr := uuid.FromString(in.RepeatId)
@@ -137,7 +159,9 @@ func start(c *gin.Context, r request) (any, error) {
 			return nil, err
 		}
 		_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_exercises(owner_id,workout_id,exercise_slug)
-            SELECT owner_id, $2, exercise_slug FROM workout_exercises WHERE owner_id=$1 AND workout_id=$3 ORDER BY position`, r.owner, r.id, source)
+            SELECT x.owner_id, $2, x.exercise_slug FROM workout_exercises x
+            JOIN exercise_catalog e ON e.slug=x.exercise_slug AND (e.owner_id IS NULL OR e.owner_id=x.owner_id)
+            WHERE x.owner_id=$1 AND x.workout_id=$3 AND NOT e.archived ORDER BY x.position`, r.owner, r.id, source)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +241,7 @@ func addExercise(_ *gin.Context, r request) (any, error) {
 		return nil, conflict("This workout is finished.")
 	}
 	var name string
-	err = r.tx.QueryRow(r.ctx, "SELECT name FROM exercise_catalog WHERE slug=$1", r.slug).Scan(&name)
+	err = r.tx.QueryRow(r.ctx, "SELECT name FROM exercise_catalog WHERE slug=$1 AND (owner_id IS NULL OR owner_id=$2) AND NOT archived", r.slug, r.owner).Scan(&name)
 	if err != nil {
 		return nil, err
 	}
@@ -226,11 +250,11 @@ func addExercise(_ *gin.Context, r request) (any, error) {
 }
 
 type setInput struct {
-	WeightLb *float64
-	Reps     int
+	measurements
 	Kind     string
 	Note     string
 	Revision int
+	TargetID string `json:"targetId"`
 }
 
 func saveSet(c *gin.Context, r request) (any, error) {
@@ -239,50 +263,66 @@ func saveSet(c *gin.Context, r request) (any, error) {
 	if err != nil {
 		return nil, invalid("Invalid set ID.")
 	}
-	if c.ShouldBindJSON(&in) != nil || in.WeightLb == nil || *in.WeightLb < 0 || *in.WeightLb >= 10000 || in.Reps < 1 || in.Reps > 999 ||
-		(in.Kind != "normal" && in.Kind != "warmup") || len([]rune(in.Note)) > 1000 || in.Revision < 0 {
-		return nil, invalid("Check the weight, reps, set type and note.")
+	if c.ShouldBindJSON(&in) != nil || (in.Kind != "normal" && in.Kind != "warmup") || len([]rune(in.Note)) > 1000 || in.Revision < 0 {
+		return nil, invalid("Check the set type, note and measurements.")
 	}
 	open, err := r.lock()
 	if err != nil {
 		return nil, err
 	}
-	var exists bool
-	err = r.tx.QueryRow(r.ctx, "SELECT EXISTS (SELECT 1 FROM workout_exercises WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3)", r.owner, r.id, r.slug).Scan(&exists)
+	var trackingType string
+	var supportsSide bool
+	err = r.tx.QueryRow(r.ctx, `SELECT e.tracking_type,e.supports_side FROM workout_exercises x
+        JOIN exercise_catalog e ON e.slug=x.exercise_slug
+        WHERE x.owner_id=$1 AND x.workout_id=$2 AND x.exercise_slug=$3`, r.owner, r.id, r.slug).Scan(&trackingType, &supportsSide)
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
-		return nil, pgx.ErrNoRows
+	if !in.validFor(trackingType, supportsSide, true) {
+		return nil, invalid("Check the measurements for this exercise.")
 	}
+	args := []any{r.owner, r.id, r.slug, id, in.WeightLb, in.Reps, in.Kind, in.Note, in.DurationSec, in.DistanceM, in.Side}
 	var revision int
 	var same bool
-	err = r.tx.QueryRow(r.ctx, `SELECT revision, (weight_lb=round($5::numeric,2) AND reps=$6 AND kind=$7 AND note=$8)
-        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note).Scan(&revision, &same)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
+	err = r.tx.QueryRow(r.ctx, `SELECT revision,
+        (weight_lb IS NOT DISTINCT FROM round($5::numeric,2) AND reps IS NOT DISTINCT FROM $6 AND kind=$7 AND note=$8
+        AND duration_sec IS NOT DISTINCT FROM $9 AND distance_m IS NOT DISTINCT FROM round($10::numeric,2) AND side IS NOT DISTINCT FROM $11)
+        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, args...).Scan(&revision, &same)
+	if errors.Is(err, pgx.ErrNoRows) {
 		if !open || in.Revision != 0 {
 			return nil, conflict("Reopen the workout to check this set.")
 		}
-		tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note)
-            SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE NOT EXISTS (
+		tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note,duration_sec,distance_m,side,tracking_type)
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE NOT EXISTS (
                 SELECT 1 FROM deleted_workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4
-            )`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note)
+            )`, append(args, trackingType)...)
 		if err != nil {
 			return nil, err
 		}
 		if tag.RowsAffected() == 0 {
 			return nil, conflict("This set was deleted. Reload the workout before logging another set.")
 		}
+		if in.TargetID != "" {
+			if err := r.bindTarget(in.TargetID, id); err != nil {
+				return nil, err
+			}
+		}
 		return gin.H{"id": id.String(), "revision": 1}, nil
-	case err != nil:
+	}
+	if err != nil {
 		return nil, err
-	case same: // A lost acknowledgement can be retried after the session was finished.
-	case revision != in.Revision:
-		return nil, conflict("This set changed. Reload it before editing.")
-	default:
-		err = r.tx.QueryRow(r.ctx, `UPDATE workout_sets SET weight_lb=$5,reps=$6,kind=$7,note=$8,revision=revision+1
-            WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, r.owner, r.id, r.slug, id, *in.WeightLb, in.Reps, in.Kind, in.Note).Scan(&revision)
+	}
+	if in.TargetID != "" {
+		if err := r.checkSetTarget(in.TargetID, id); err != nil {
+			return nil, err
+		}
+	}
+	if !same {
+		if revision != in.Revision {
+			return nil, conflict("This set changed. Reload it before editing.")
+		}
+		err = r.tx.QueryRow(r.ctx, `UPDATE workout_sets SET weight_lb=$5,reps=$6,kind=$7,note=$8,duration_sec=$9,distance_m=$10,side=$11,revision=revision+1
+            WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, args...).Scan(&revision)
 	}
 	return gin.H{"id": id.String(), "revision": revision}, err
 }

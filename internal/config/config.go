@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"strings"
 )
@@ -45,8 +46,8 @@ func Load() Config {
 		DBHost:     getEnv("DB_HOST", "localhost"),
 		DBPort:     getEnv("DB_PORT", "5432"),
 		DBName:     getEnv("DB_NAME", "ironlytic"),
-		DBUser:     getEnv("DB_USER", "postgres"),
-		DBPassword: getEnv("DB_PASSWORD", "postgres"),
+		DBUser:     getEnv("DB_USER", "ironlytic_app"),
+		DBPassword: os.Getenv("DB_PASSWORD"),
 		DBSSLMode:  getEnv("DB_SSLMODE", "disable"),
 
 		SessionCookieName:  getEnv("SESSION_COOKIE_NAME", cookieName),
@@ -58,15 +59,10 @@ func Load() Config {
 }
 
 func (c Config) PostgresDSN() string {
-	return fmt.Sprintf(
-		"postgres://%s:%s@%s:%s/%s?sslmode=%s",
-		c.DBUser,
-		c.DBPassword,
-		c.DBHost,
-		c.DBPort,
-		c.DBName,
-		c.DBSSLMode,
-	)
+	address := url.URL{Scheme: "postgres", Host: net.JoinHostPort(c.DBHost, c.DBPort),
+		Path: "/" + c.DBName, User: url.UserPassword(c.DBUser, c.DBPassword),
+		RawQuery: url.Values{"sslmode": {c.DBSSLMode}}.Encode()}
+	return address.String()
 }
 
 func getEnv(key, fallback string) string {

@@ -103,7 +103,7 @@ func (s *Service) Authenticate(ctx context.Context, rawToken string) (*domain.Us
 		return nil, nil, ErrUnauthorized
 	}
 
-	_ = s.sessions.TouchLastSeen(ctx, sess.ID, time.Now())
+	_ = s.sessions.TouchLastSeen(ctx, tokenHash, time.Now())
 
 	return u, sess, nil
 }
