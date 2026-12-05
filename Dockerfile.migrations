@@ -1,3 +1,11 @@
-FROM migrate/migrate:v4.15.2
+FROM migrate/migrate:v4.15.2 AS migrator
+FROM postgres:16-alpine
 
+COPY --from=migrator /usr/local/bin/migrate /usr/local/bin/migrate
 COPY ./migrations /migrations
+COPY ./scripts/runtime-grants.sql /opt/ironlytic/runtime-grants.sql
+COPY --chmod=755 ./scripts/migrate-and-grant.sh /usr/local/bin/migrate-and-grant
+
+# Existing migration jobs can still pass the standard migrate CLI arguments.
+ENTRYPOINT ["migrate"]
+CMD ["--help"]

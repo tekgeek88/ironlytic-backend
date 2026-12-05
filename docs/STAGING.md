@@ -1,43 +1,21 @@
-# 🧪 QME Staging Environment Guide
+# Ironlytic staging pilot
 
-The staging environment allows developers to test backend features, infrastructure changes, and 
-deployment flows in an isolated, production-like setup before releasing to production.
+The existing GitOps applications deploy the web client at `https://staging.ironlytic.com` and the API at `https://api.staging.ironlytic.com`. PostgreSQL, the API and the web client must all run independently of the developer's Mac. The production landing page has a separate Argo application.
 
----
+## Provision the pilot
 
-## ✅ What Is Staging?
+1. Choose the existing k3s cluster or the intended managed deployment. The checked-in GitOps overlays target k3s. For a private pilot, enforce access for both HTTPS hostnames at the VPN or identity-aware proxy before accepting personal records. The staged ingress itself declares ordinary hostname routes. Verify that a phone on the approved network reaches both hosts and an uninvited device cannot reach them.
+2. Use a dedicated staging database, initially empty for a new pilot. Pre-create a migration owner and a separate runtime login. The runtime role must have no elevated attributes, inherited roles, schema ownership, or database/schema CREATE permission. PostgreSQL must support pgcrypto. Keep database connections private and configure the TLS mode required by the database operator, including CA trust for verified TLS.
+3. In the `ironlytic-backend-staging` namespace, provision `ironlytic-backend-staging-runtime` with `DB_USER` and `DB_PASSWORD` for the runtime login. Provision a different Secret, `ironlytic-backend-staging-migration`, containing `DATABASE_URL` for the migration owner. Both credentials must point to the same staging database and the migration URL must select the public application schema. Supply `DB_HOST`, `DB_PORT`, `DB_NAME` and `DB_SSLMODE` for the API in `ironlytic-backend-staging-config`.
+4. In the API ConfigMap, set `ENV=staging`, `COOKIE_SECURE=true`, `SESSION_COOKIE_NAME=__Host-ironlytic_session`, `COOKIE_SAMESITE=Lax`, and `CORS_ALLOWED_ORIGINS=https://staging.ironlytic.com`. Set `ENV=staging` in `ironlytic-web-staging-config`; the web container generates its API origin on startup. Supply the existing web overlay's referenced Secret with only web-appropriate values. Verify HTTPS terminates correctly at both hosts.
+5. Before upgrading an occupied staging database, take a restorable backup and rehearse the migration on a separate copy. Keep the old client/API out of use during the schema transition. Leave personal development history on its original database unless transferring it is explicitly part of that release.
 
-- A Kubernetes namespace (`qme-staging`) managed by ArgoCD
-- Syncs from the `staging` branch of the backend repo
-- Uses its own Kustomize overlay (`apps/qme/backend/overlays/staging`)
-- Deploys backend Docker images tagged as `staging-<sha>`
+## Release in order
 
----
+- A push to the backend repository's `staging` branch runs the Go test/build workflow against disposable PostgreSQL, publishes matching `staging-<sha>` API/migration images, and updates only `apps/ironlytic/backend/overlays/staging` in `tekgeek88/argocd-apps`. The Docker Hub credentials and GitOps repository write token must be supplied to GitHub Actions.
+- On the first release, the workflow applies `docs/staging-gitops.patch` and both new image references in the same GitOps commit. The patch moves runtime and migration credentials into separate Secrets and adds the API readiness probe. If GitOps has drifted, reconcile the patch against its current staging overlay before retrying.
+- Argo runs the migration image as a PreSync Job. The job applies migrations and then grants the runtime login access to the required objects. A failed Job stops the new API rollout. The restricted API validates its role and row-policy configuration at startup. Wait for `ironlytic-backend-staging` to be Synced/Healthy and the API readiness check to succeed.
+- Then push the web repository's `staging` branch. Its tests/build run before image publication and the web overlay update. Wait for `ironlytic-web-staging` to be Synced/Healthy. Verify from a phone with two synthetic accounts: create a private exercise, complete two of three routine targets, inspect Statistics, then check that the second account cannot find the first account's exercise or session.
+- For failed migrations, inspect the Job and migration version before retrying. An image rollback does not rewind data. Use the rehearsed database recovery plan if schema compatibility requires it.
 
-## 🚀 How to Deploy to Staging
-
-1. **Start in a feature branch**
-   ```bash
-   git checkout -b feature/my-feature
-   ```
-
-2. **Do your work and commit as usual**
-   
-3. **Merge your changes into staging**
-   ```bash
-   git checkout staging
-   git pull
-   git merge feature/my-feature
-   git push
-   ```
-
-📎 Notes
-- Do not push directly to production from staging
-- Keep staging-specific config changes in the overlays/staging folder
-- ArgoCD will auto-sync changes once the manifest is updated
-
-## View deployments (example)
-sudo kubectl -n qme-staging get all
-
-## For any staging issues, check ArgoCD or view logs using:
-kubectl -n qme-staging logs deploy/staging-qme-backend
+This procedure uses branch pushes. The legacy backend production tag workflow references QME images and paths and requires a separate correction and verification before any production tagging.

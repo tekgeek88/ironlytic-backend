@@ -1,12 +1,14 @@
 name: Test and Build Go Project
 
 on:
+  workflow_call:
   push:
     branches:
       - main  # Trigger only on the main branch
   pull_request:
     branches:
-      - main  # Also trigger on pull requests targeting the main branch
+      - main
+      - staging
 
 jobs:
   test-and-build:

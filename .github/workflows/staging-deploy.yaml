@@ -6,7 +6,11 @@ on:
       - staging
 
 jobs:
+  verify:
+    uses: ./.github/workflows/test-and-build.yaml
+
   build-and-deploy:
+    needs: verify
     name: Build and Deploy to Staging
     runs-on: ubuntu-latest
     permissions:
@@ -63,19 +67,17 @@ jobs:
           # ✅ Clone GitOps repo
           git clone "$REPO_URL" "$REPO_PATH"
           
-          # ✅ Update deployment.yaml annotation
-          cd "$REPO_PATH/apps/ironlytic/backend/overlays/staging"
-          echo "📦 Updating kustomization.yaml image tag to $VERSION_TAG"
-          kustomize edit set image tekgeek88/ironlytic-backend=tekgeek88/ironlytic-backend:$VERSION_TAG
+          # Apply the reviewed staging-only role and hook changes together with the new images.
+          # Fail on unexpected manifest drift so it can be reconciled in the GitOps repo.
+          cd "$REPO_PATH"
+          patch="$GITHUB_WORKSPACE/docs/staging-gitops.patch"
+          if ! git apply --reverse --check "$patch" 2>/dev/null; then
+            git apply "$patch"
+          fi
+          cd apps/ironlytic/backend/overlays/staging
+          kustomize edit set image "$IMAGE_NAME=$IMAGE_NAME:$VERSION_TAG" "$MIGRATIONS_IMAGE_NAME=$MIGRATIONS_IMAGE_NAME:$VERSION_TAG"
+          kustomize build . >/dev/null
 
-          echo "📝 Bumping last-update annotation in deployment.yaml..."
-          sed -i "s/last-update: \".*\"/last-update: \"$TIMESTAMP\"/" deployment.yaml || true
-          
-          # ✅ Update migration job image 
-          echo "Updating migration job image to $MIGRATIONS_IMAGE_NAME:$VERSION_TAG"
-          sed -i "s|image: .*|image: $MIGRATIONS_IMAGE_NAME:$VERSION_TAG|" migrations/db-migrate-job.yaml || true
-          sed -i "s|^  name: ironlytic-db-migrate-staging-.*$|  name: ironlytic-db-migrate-${VERSION_TAG}|" migrations/db-migrate-job.yaml
-          
           cd "$REPO_PATH"
           if [ -n "$(git status --porcelain)" ]; then
             git add .

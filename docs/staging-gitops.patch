@@ -1,0 +1,60 @@
+diff --git a/apps/ironlytic/backend/overlays/staging/deployment.yaml b/apps/ironlytic/backend/overlays/staging/deployment.yaml
+index a7ab6ab..1fc2f8a 100644
+--- a/apps/ironlytic/backend/overlays/staging/deployment.yaml
++++ b/apps/ironlytic/backend/overlays/staging/deployment.yaml
+@@ -13,9 +13,12 @@ spec:
+     spec:
+       containers:
+         - name: ironlytic-backend
++          readinessProbe:
++            httpGet:
++              path: /readyz
++              port: 8080
+           envFrom:
+             - configMapRef:
+                 name: ironlytic-backend-staging-config
+             - secretRef:
+-                name: ironlytic-backend-staging-secret
+-
++                name: ironlytic-backend-staging-runtime
+diff --git a/apps/ironlytic/backend/overlays/staging/migrations/db-migrate-job.yaml b/apps/ironlytic/backend/overlays/staging/migrations/db-migrate-job.yaml
+index baeea09..d342ea3 100644
+--- a/apps/ironlytic/backend/overlays/staging/migrations/db-migrate-job.yaml
++++ b/apps/ironlytic/backend/overlays/staging/migrations/db-migrate-job.yaml
+@@ -3,11 +3,14 @@ kind: Job
+ metadata:
+   name: ironlytic-db-migrate-staging
+   namespace: ironlytic-backend-staging
++  annotations:
++    argocd.argoproj.io/hook: PreSync
++    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+   labels:
+     environment: staging
+     app: ironlytic-backend
+ spec:
+-  ttlSecondsAfterFinished: 300
++  backoffLimit: 1
+   template:
+     metadata:
+       labels:
+@@ -17,13 +20,15 @@ spec:
+       containers:
+         - name: migrate
+           image: tekgeek88/ironlytic-migrations:staging-dd43528
+-          args:
+-            - -path=/migrations
+-            - -database=$(DATABASE_URL)
+-            - up
++          command: ["/usr/local/bin/migrate-and-grant"]
+           env:
+             - name: DATABASE_URL
+               valueFrom:
+                 secretKeyRef:
+-                  name: ironlytic-backend-staging-secret
++                  name: ironlytic-backend-staging-migration
+                   key: DATABASE_URL
++            - name: DB_RUNTIME_ROLE
++              valueFrom:
++                secretKeyRef:
++                  name: ironlytic-backend-staging-runtime
++                  key: DB_USER
