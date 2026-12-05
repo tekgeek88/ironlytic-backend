@@ -75,6 +75,12 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	registerCatalog(route)
 	route("GET", "/routines", listRoutines)
 	route("PUT", "/routines/:routineId", createRoutine)
+	route("PATCH", "/routines/:routineId", updateRoutine)
+	route("DELETE", "/routines/:routineId", deleteRoutine)
+	timerPath := "/workouts/:workoutId/exercises/:slug/sets/:setId/timer"
+	route("PUT", timerPath, startSetTimer)
+	route("PUT", timerPath+"/stop", stopSetTimer)
+	route("DELETE", timerPath, cancelSetTimer)
 	route("GET", "/exercises/:slug/history", history)
 	route("GET", "/workouts", list)
 	route("PUT", "/workouts/:workoutId", start)
@@ -113,7 +119,7 @@ func start(c *gin.Context, r request) (any, error) {
 		}
 		routineID = &id
 		var name string
-		err = r.tx.QueryRow(r.ctx, "SELECT name FROM routines WHERE owner_id=$1 AND id=$2", r.owner, id).Scan(&name)
+		err = r.tx.QueryRow(r.ctx, "SELECT name FROM routines WHERE owner_id=$1 AND id=$2 FOR SHARE", r.owner, id).Scan(&name)
 		if err != nil {
 			return nil, err
 		}
@@ -181,6 +187,11 @@ func finish(c *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	if open {
+		if timer, err := r.timer(); err != nil {
+			return nil, err
+		} else if timer != nil {
+			return nil, conflict("Log or cancel the timed set before finishing.")
+		}
 		empty, err := r.empty()
 		if err != nil {
 			return nil, err
@@ -251,6 +262,7 @@ func addExercise(_ *gin.Context, r request) (any, error) {
 
 type setInput struct {
 	measurements
+	Timed    bool
 	Kind     string
 	Note     string
 	Revision int
@@ -301,6 +313,9 @@ func saveSet(c *gin.Context, r request) (any, error) {
 		}
 		if tag.RowsAffected() == 0 {
 			return nil, conflict("This set was deleted. Reload the workout before logging another set.")
+		}
+		if err := r.finishSetTiming(id, in.TargetID, in.Timed); err != nil {
+			return nil, err
 		}
 		if in.TargetID != "" {
 			if err := r.bindTarget(in.TargetID, id); err != nil {

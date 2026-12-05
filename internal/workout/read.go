@@ -10,6 +10,7 @@ import (
 const summaryJSON = `jsonb_build_object(
     'id',w.id, 'title',w.title, 'day',w.local_day, 'timeZone',w.time_zone, 'startedAt',w.started_at,
     'endedAt',w.ended_at, 'bodyWeightLb',w.body_weight_lb, 'routineId',w.routine_id,
+    'warmupCount',(SELECT count(*) FROM workout_sets s WHERE (s.owner_id,s.workout_id)=(w.owner_id,w.id) AND s.kind='warmup'),
     'setCount',(SELECT count(*) FROM workout_sets s WHERE (s.owner_id,s.workout_id)=(w.owner_id,w.id)))`
 
 func (r request) readMany(sql string, args ...any) ([]json.RawMessage, error) {
@@ -25,9 +26,14 @@ func list(_ *gin.Context, r request) (any, error) {
 }
 
 func detail(_ *gin.Context, r request) (any, error) {
-	const sql = "SELECT " + summaryJSON + ` || jsonb_build_object('exercises',COALESCE((
+	const sql = "SELECT " + summaryJSON + ` || jsonb_build_object(
+        'sourceRoutine',(SELECT jsonb_build_object('id',rt.id,'name',rt.name,'revision',rt.revision) FROM routines rt WHERE (rt.owner_id,rt.id)=(w.owner_id,w.routine_id)),
+        'timer',(SELECT jsonb_build_object('setId',a.set_id,'slug',a.exercise_slug,'targetId',a.target_id,'kind',a.kind,
+            'startedAt',a.started_at,'stoppedAt',a.stopped_at) FROM workout_set_timers a WHERE (a.owner_id,a.workout_id)=(w.owner_id,w.id)),
+        'exercises',COALESCE((
         SELECT jsonb_agg(` + exerciseJSON + ` || ` + exerciseTargetsJSON + ` || jsonb_build_object('sets',COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'revision',s.revision) ORDER BY s.position)
+            SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'revision',s.revision,
+                'timedStartedAt',s.timed_started_at,'loggedAt',s.logged_at,'restBeforeSec',s.rest_before_sec) ORDER BY s.position)
             FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
         ),'[]'::jsonb)) ORDER BY x.position)
         FROM workout_exercises x JOIN exercise_catalog e ON e.slug=x.exercise_slug AND (e.owner_id IS NULL OR e.owner_id=x.owner_id)

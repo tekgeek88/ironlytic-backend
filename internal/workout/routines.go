@@ -9,11 +9,13 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gofrs/uuid/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type routineTarget struct {
 	measurements
-	Kind string `json:"kind"`
+	Kind    string `json:"kind"`
+	RestSec *int   `json:"restSec,omitempty"`
 }
 
 type routineExercise struct {
@@ -96,6 +98,10 @@ func createRoutine(c *gin.Context, r request) (any, error) {
 	inserted, err := r.tx.Exec(r.ctx, `INSERT INTO routines(owner_id,id,name,create_fingerprint)
 		VALUES ($1,$2,$3,$4) ON CONFLICT (owner_id,id) DO NOTHING`, r.owner, id, in.Name, fingerprint[:])
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "routines_owner_name" {
+			return nil, conflict("You already have a routine with that name. Choose another name.")
+		}
 		return nil, err
 	}
 	if inserted.RowsAffected() == 0 {
@@ -110,7 +116,7 @@ func createRoutine(c *gin.Context, r request) (any, error) {
 		return gin.H{"id": id}, nil
 	}
 	if in.SourceWorkoutID != "" {
-		err = r.copyPerformedRoutine(id, in.SourceWorkoutID)
+		err = r.copyPerformedRoutine(id, in.SourceWorkoutID, false)
 	} else {
 		err = r.writeRoutineExercises(id, in.Exercises)
 	}
@@ -139,6 +145,9 @@ func (r request) writeRoutineExercises(id uuid.UUID, exercises []routineExercise
 			if target.Kind == "" {
 				target.Kind = "normal"
 			}
+			if target.RestSec != nil && (*target.RestSec < 0 || *target.RestSec > 3600) {
+				return invalid("Use a rest time between 0 and 3600 seconds.")
+			}
 			if (target.Kind != "normal" && target.Kind != "warmup") || !target.validFor(trackingType, supportsSide, false) {
 				return invalid("Check the planned measurements and set type for this exercise.")
 			}
@@ -155,17 +164,23 @@ func (r request) writeRoutineExercises(id uuid.UUID, exercises []routineExercise
 	return r.checkRoutineAvailable(id)
 }
 
-func (r request) copyPerformedRoutine(id uuid.UUID, source string) error {
-	// Only measured set values become repeatable targets. Notes and body weight stay with the workout.
+func (r request) copyPerformedRoutine(id uuid.UUID, source string, keepRanges bool) error {
+	// Template updates retain a prescribed rep range when the logged reps met it.
 	tag, err := r.tx.Exec(r.ctx, `INSERT INTO routine_exercises(owner_id,routine_id,exercise_slug,position,targets)
 		SELECT x.owner_id,$2,x.exercise_slug,row_number() OVER (ORDER BY x.position),COALESCE((
 			SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object('kind',s.kind,'weightLb',s.weight_lb,
-				'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side)) ORDER BY s.position)
-			FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
+				'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'restSec',t.prescription->'restSec'
+			) || CASE WHEN $4 AND s.reps BETWEEN (t.prescription->>'repMin')::int AND (t.prescription->>'repMax')::int
+				THEN jsonb_build_object('repMin',t.prescription->'repMin','repMax',t.prescription->'repMax')
+				ELSE jsonb_build_object('reps',s.reps) END) ORDER BY s.position)
+			FROM workout_sets s
+			LEFT JOIN workout_target_completions d ON (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=(s.owner_id,s.workout_id,s.exercise_slug,s.id)
+			LEFT JOIN workout_targets t ON (t.owner_id,t.workout_id,t.exercise_slug,t.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.target_id)
+			WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
 		),'[]'::jsonb)
 		FROM workout_exercises x JOIN exercise_catalog e ON e.slug=x.exercise_slug
 		WHERE x.owner_id=$1 AND x.workout_id=$3 AND (e.owner_id IS NULL OR e.owner_id=x.owner_id)
-		ORDER BY x.position`, r.owner, id, source)
+		ORDER BY x.position`, r.owner, id, source, keepRanges)
 	if err != nil {
 		return err
 	}
@@ -268,4 +283,47 @@ func (r request) checkSetTarget(target string, set uuid.UUID) error {
 		return conflict("This recorded set belongs to a different entry. Refresh the workout.")
 	}
 	return nil
+}
+
+func updateRoutine(c *gin.Context, r request) (any, error) {
+	id, err := uuid.FromString(c.Param("routineId"))
+	var in struct {
+		SourceWorkoutID, UpdateID uuid.UUID
+		Revision                  int
+	}
+	if err != nil || c.ShouldBindJSON(&in) != nil || in.UpdateID == uuid.Nil || in.SourceWorkoutID == uuid.Nil || in.Revision < 1 {
+		return nil, invalid("Select a finished workout and the routine to update.")
+	}
+	var revision int
+	var retried bool
+	err = r.tx.QueryRow(r.ctx, `SELECT rt.revision,rt.last_update_id IS NOT DISTINCT FROM $4
+        FROM routines rt JOIN workouts w ON (w.owner_id,w.routine_id)=(rt.owner_id,rt.id)
+        WHERE rt.owner_id=$1 AND rt.id=$2 AND w.id=$3 AND w.ended_at IS NOT NULL FOR UPDATE OF rt,w`,
+		r.owner, id, in.SourceWorkoutID, in.UpdateID).Scan(&revision, &retried)
+	if err != nil {
+		return nil, err
+	}
+	if retried {
+		return gin.H{"id": id}, nil
+	}
+	if revision != in.Revision {
+		return nil, conflict("This routine changed. Reload the workout before updating it.")
+	}
+	if _, err = r.tx.Exec(r.ctx, "DELETE FROM routine_exercises WHERE owner_id=$1 AND routine_id=$2", r.owner, id); err != nil {
+		return nil, err
+	}
+	if err = r.copyPerformedRoutine(id, in.SourceWorkoutID.String(), true); err != nil {
+		return nil, err
+	}
+	_, err = r.tx.Exec(r.ctx, "UPDATE routines SET revision=revision+1,last_update_id=$3 WHERE owner_id=$1 AND id=$2", r.owner, id, in.UpdateID)
+	return gin.H{"id": id}, err
+}
+
+func deleteRoutine(c *gin.Context, r request) (any, error) {
+	id, err := uuid.FromString(c.Param("routineId"))
+	if err != nil {
+		return nil, invalid("Invalid routine ID.")
+	}
+	_, err = r.tx.Exec(r.ctx, "DELETE FROM routines WHERE owner_id=$1 AND id=$2", r.owner, id)
+	return gin.H{"id": id}, err
 }

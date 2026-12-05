@@ -30,6 +30,7 @@ func TestRuntimeDatabaseEnforcesIsolation(t *testing.T) {
 				"INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind) VALUES($1,$1,$1::uuid::text,$1,25,8,'normal')",
 				"INSERT INTO deleted_workout_sets(owner_id,workout_id,exercise_slug,id) VALUES($1,$1,$1::uuid::text,gen_random_uuid())",
 				"INSERT INTO workout_targets(owner_id,workout_id,exercise_slug,id,position,prescription) VALUES($1,$1,$1::uuid::text,$1,1,'{}')",
+				"INSERT INTO workout_set_timers(owner_id,workout_id,exercise_slug,set_id,kind) VALUES($1,$1,$1::uuid::text,$1,'normal')",
 				"INSERT INTO workout_target_completions(owner_id,workout_id,exercise_slug,target_id,set_id) VALUES($1,$1,$1::uuid::text,$1,$1)",
 			} {
 				if _, err := tx.Exec(ctx, sql, owner); err != nil {
@@ -46,7 +47,7 @@ func TestRuntimeDatabaseEnforcesIsolation(t *testing.T) {
 	err := db.WithScope(ctx, pool, "ironlytic.owner_id", a.String(), func(tx pgx.Tx) error {
 		tables := map[string]string{"users": "id", "sessions": "user_id", "exercise_categories": "owner_id", "exercise_catalog": "owner_id",
 			"workouts": "owner_id", "workout_exercises": "owner_id", "workout_sets": "owner_id", "deleted_workout_sets": "owner_id",
-			"routines": "owner_id", "routine_exercises": "owner_id", "workout_targets": "owner_id", "workout_target_completions": "owner_id"}
+			"routines": "owner_id", "routine_exercises": "owner_id", "workout_targets": "owner_id", "workout_set_timers": "owner_id", "workout_target_completions": "owner_id"}
 		for table, column := range tables {
 			// Intentionally omit a WHERE clause. Only this owner's private rows may be visible.
 			var count int
