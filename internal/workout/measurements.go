@@ -9,6 +9,8 @@ type measurements struct {
 	DurationSec *int     `json:"durationSec,omitempty"`
 	DistanceM   *float64 `json:"distanceM,omitempty"`
 	Side        *string  `json:"side,omitempty"`
+	RepMin      *int     `json:"repMin,omitempty"`
+	RepMax      *int     `json:"repMax,omitempty"`
 }
 
 func (m measurements) validFor(trackingType string, supportsSide, requireActual bool) bool {
@@ -20,6 +22,14 @@ func (m measurements) validFor(trackingType string, supportsSide, requireActual 
 	}
 	if m.Reps != nil && (*m.Reps < 1 || *m.Reps > 999) {
 		return false
+	}
+	if m.RepMin != nil || m.RepMax != nil {
+		if requireActual || m.Reps != nil || (trackingType != "weight_reps" && trackingType != "reps") {
+			return false
+		}
+		if m.RepMin == nil || m.RepMax == nil || *m.RepMin < 1 || *m.RepMin > *m.RepMax || *m.RepMax > 999 {
+			return false
+		}
 	}
 	if m.DurationSec != nil && (*m.DurationSec < 1 || *m.DurationSec > math.MaxInt32) {
 		return false

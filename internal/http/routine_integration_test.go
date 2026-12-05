@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gofrs/uuid/v5"
@@ -21,10 +22,10 @@ func TestRoutineRotationAndPerformedTargets(t *testing.T) {
 		}
 	}
 	type target struct {
-		ID, CompletedSetID, Kind string
-		WeightLb                 float64
-		Reps, DurationSec        int
-		DistanceM                float64
+		ID, CompletedSetID, Kind          string
+		WeightLb                          float64
+		Reps, RepMin, RepMax, DurationSec int
+		DistanceM                         float64
 	}
 	type exercise struct {
 		Slug    string
@@ -54,15 +55,18 @@ func TestRoutineRotationAndPerformedTargets(t *testing.T) {
 		return got.SetCount, got.Exercises
 	}
 	upperID, cardioID := id(), id()
-	upper := `{"name":"Upper","exercises":[{"slug":"hammer-curl","targets":[{"kind":"normal","weightLb":25,"reps":8},{"kind":"normal","weightLb":25,"reps":8},{"kind":"normal","weightLb":25,"reps":8}]}]}`
+	upper := `{"name":"Upper","exercises":[{"slug":"hammer-curl","targets":[{"kind":"normal","weightLb":25,"repMin":8,"repMax":12},{"kind":"normal","weightLb":25,"reps":8},{"kind":"normal","weightLb":25,"reps":8}]}]}`
+	isRange := func(s target) bool { return s.RepMin == 8 && s.RepMax == 12 && s.Reps == 0 }
 	cardio := `{"name":"Cardio","exercises":[{"slug":"rowing-machine","targets":[{"kind":"normal","durationSec":90,"distanceM":250}]},{"slug":"side-plank","targets":[{"durationSec":30,"side":"left"}]}]}`
 	request("GET", "/routines", "", nil, 401)
+	request("PUT", "/routines/"+upperID, strings.Replace(upper, `"repMax":12`, `"repMax":6`, 1), owner, 400)
 	request("PUT", "/routines/"+upperID, upper, owner, 200)
 	request("PUT", "/routines/"+upperID, upper, owner, 200)
+	request("PUT", "/routines/"+upperID, strings.Replace(upper, `"repMax":12`, `"repMax":13`, 1), owner, 409)
 	request("PUT", "/routines/"+upperID, cardio, owner, 409)
 	request("PUT", "/routines/"+cardioID, cardio, owner, 200)
 	request("PUT", "/routines/"+id(), `{"name":"Bad","exercises":[{"slug":"crunch","targets":[{"weightLb":25}]}]}`, owner, 400)
-	if next, rs := routines(owner); next != upperID || len(rs) != 2 || len(rs[0].Exercises[0].Targets) != 3 {
+	if next, rs := routines(owner); next != upperID || len(rs) != 2 || len(rs[0].Exercises[0].Targets) != 3 || !isRange(rs[0].Exercises[0].Targets[0]) {
 		t.Fatalf("unexpected initial rotation: %s %+v", next, rs)
 	}
 	if _, rs := routines(other); len(rs) != 0 {
@@ -77,7 +81,7 @@ func TestRoutineRotationAndPerformedTargets(t *testing.T) {
 	request("PUT", "/workouts/"+id(), startRoutine(cardioID), owner, 409)
 	request("PUT", path+"/finish", "{}", owner, 400)
 	n, ex := workout(path)
-	if n != 0 || len(ex) != 1 || len(ex[0].Targets) != 3 || len(ex[0].Sets) != 0 {
+	if n != 0 || len(ex) != 1 || len(ex[0].Targets) != 3 || !isRange(ex[0].Targets[0]) || len(ex[0].Sets) != 0 {
 		t.Fatalf("expected 3 planned and zero recorded: %d %+v", n, ex)
 	}
 	actual := func(targetID string, reps int) string {
@@ -85,8 +89,9 @@ func TestRoutineRotationAndPerformedTargets(t *testing.T) {
 	}
 	first, second := id(), id()
 	prefix := path + "/exercises/hammer-curl/sets/"
-	request("PUT", prefix+first, actual(ex[0].Targets[0].ID, 8), owner, 200)
-	request("PUT", prefix+first, actual(ex[0].Targets[0].ID, 8), owner, 200)
+	request("PUT", prefix+first, `{"kind":"normal","weightLb":25,"reps":7,"repMin":8,"repMax":12}`, owner, 400)
+	request("PUT", prefix+first, actual(ex[0].Targets[0].ID, 7), owner, 200)
+	request("PUT", prefix+first, actual(ex[0].Targets[0].ID, 7), owner, 200)
 	request("PUT", prefix+id(), actual(ex[0].Targets[0].ID, 8), owner, 409)
 	request("PUT", prefix+first, actual(ex[0].Targets[1].ID, 8), owner, 409)
 	request("PUT", prefix+id(), actual(id(), 8), owner, 409)
@@ -100,6 +105,19 @@ func TestRoutineRotationAndPerformedTargets(t *testing.T) {
 		t.Fatalf("unexpected completions: %d %+v", n, ex)
 	}
 	request("PUT", path+"/finish", "{}", owner, 200)
+	var history struct{ Points []struct{ Reps int } }
+	decode(request("GET", "/exercises/hammer-curl/history", "", owner, 200), &history)
+	if len(history.Points) != 1 || history.Points[0].Reps != 7 {
+		t.Fatalf("expected progress to reflect the 7 actual reps: %+v", history)
+	}
+	var export struct {
+		PlannedSets []struct{ Prescription target }
+		Sets        []struct{ Reps int }
+	}
+	decode(request("GET", "/account/export", "", owner, 200), &export)
+	if len(export.PlannedSets) != 3 || !isRange(export.PlannedSets[0].Prescription) || len(export.Sets) != 2 || export.Sets[0].Reps != 7 {
+		t.Fatalf("expected range and recorded reps in export: %+v", export)
+	}
 	if next, rs := routines(owner); next != cardioID || rs[0].Exercises[0].Targets[1].Reps != 8 {
 		t.Fatalf("finished routine changed blueprint or rotation: %s %+v", next, rs)
 	}
@@ -134,10 +152,13 @@ func TestRoutineRotationAndPerformedTargets(t *testing.T) {
 	if len(rs) != 3 || rs[2].Name != "Upper" || len(rs[2].Exercises[0].Targets) != 2 || rs[2].Exercises[0].Targets[1].Reps != 6 {
 		t.Fatalf("copied targets: %+v", rs)
 	}
+	if copied := rs[2].Exercises[0].Targets[0]; copied.Reps != 7 || copied.RepMin != 0 || copied.RepMax != 0 {
+		t.Fatalf("expected a copy of the performed set: %+v", copied)
+	}
 	again := "/workouts/" + id()
 	request("PUT", again, startRoutine(upperID), owner, 200)
 	n, ex = workout(again)
-	if n != 0 || len(ex[0].Targets) != 3 || ex[0].Targets[1].Reps != 8 || ex[0].Targets[0].CompletedSetID != "" {
+	if n != 0 || len(ex[0].Targets) != 3 || !isRange(ex[0].Targets[0]) || ex[0].Targets[1].Reps != 8 || ex[0].Targets[0].CompletedSetID != "" {
 		t.Fatalf("unexpected repeated routine: %d %+v", n, ex)
 	}
 }
