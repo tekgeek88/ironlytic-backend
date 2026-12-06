@@ -1,0 +1,52 @@
+package workout
+
+import (
+	"encoding/json"
+
+	"github.com/gin-gonic/gin"
+)
+
+// previousSets compares the current prescription to actual sets from one
+// finished session. Keep uncompleted targets in the order so a skipped set
+// cannot shift a later result into the wrong slot.
+func previousSets(_ *gin.Context, r request) (any, error) {
+	const sql = `WITH current_exercise AS (
+		SELECT w.started_at FROM workouts w
+		JOIN workout_exercises x ON (x.owner_id,x.workout_id)=(w.owner_id,w.id)
+		WHERE w.owner_id=$1 AND w.id=$2 AND x.exercise_slug=$3
+	), previous AS (
+		SELECT w.id,w.local_day FROM workouts w CROSS JOIN current_exercise cur
+		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at
+			AND EXISTS (SELECT 1 FROM workout_sets s
+				WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(w.owner_id,w.id,$3))
+		ORDER BY w.started_at DESC,w.id DESC LIMIT 1
+	), slots AS (
+		SELECT t.workout_id,t.id AS target_id,d.set_id,
+			t.prescription->>'kind' AS kind,t.prescription->>'side' AS side,
+			0 AS extra,t.position
+		FROM workout_targets t LEFT JOIN workout_target_completions d
+			ON (d.owner_id,d.workout_id,d.exercise_slug,d.target_id)=(t.owner_id,t.workout_id,t.exercise_slug,t.id)
+		WHERE t.owner_id=$1 AND t.exercise_slug=$3 AND (t.workout_id=$2 OR t.workout_id=(SELECT id FROM previous))
+		UNION ALL
+		-- Ad hoc sets follow any prescribed slots, just as in workout detail.
+		SELECT s.workout_id,NULL,s.id,s.kind,s.side,1,s.position
+		FROM workout_sets s JOIN previous p ON p.id=s.workout_id
+		WHERE s.owner_id=$1 AND s.exercise_slug=$3 AND NOT EXISTS (
+			SELECT 1 FROM workout_target_completions d
+			WHERE (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=(s.owner_id,s.workout_id,s.exercise_slug,s.id))
+	), numbered AS (
+		SELECT *,row_number() OVER (PARTITION BY workout_id,kind,side ORDER BY extra,position) AS ordinal
+		FROM slots
+	)
+	SELECT jsonb_build_object('workoutId',p.id,'day',p.local_day,'byTargetId',COALESCE((
+		SELECT jsonb_object_agg(cur.target_id,jsonb_strip_nulls(jsonb_build_object(
+			'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side)))
+		FROM numbered cur JOIN numbered prior ON prior.workout_id=p.id
+			AND prior.kind=cur.kind AND prior.side IS NOT DISTINCT FROM cur.side AND prior.ordinal=cur.ordinal
+		JOIN workout_sets s ON (s.owner_id,s.workout_id,s.exercise_slug,s.id)=($1,prior.workout_id,$3,prior.set_id)
+		WHERE cur.workout_id=$2 AND s.kind=cur.kind AND s.side IS NOT DISTINCT FROM cur.side
+	),'{}'::jsonb)) FROM current_exercise LEFT JOIN previous p ON true`
+	var data json.RawMessage
+	err := r.tx.QueryRow(r.ctx, sql, r.owner, r.id, r.slug).Scan(&data)
+	return data, err
+}
