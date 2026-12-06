@@ -100,12 +100,11 @@ func (r request) lock() (bool, error) {
 
 func start(c *gin.Context, r request) (any, error) {
 	var in struct {
-		Title        string
-		StartedAt    time.Time
-		TimeZone     string
-		BodyWeightLb *float64
-		RepeatId     string
-		RoutineID    string
+		Title     string
+		StartedAt time.Time
+		TimeZone  string
+		RepeatId  string
+		RoutineID string
 	}
 	if c.ShouldBindJSON(&in) != nil {
 		return nil, invalid("Enter a valid workout date and name.")
@@ -130,8 +129,8 @@ func start(c *gin.Context, r request) (any, error) {
 	if in.Title == "" {
 		in.Title = "Workout"
 	}
-	if len([]rune(in.Title)) > 120 || (in.BodyWeightLb != nil && (*in.BodyWeightLb <= 0 || *in.BodyWeightLb >= 10000)) {
-		return nil, invalid("Check the name or body weight.")
+	if len([]rune(in.Title)) > 120 {
+		return nil, invalid("Use a workout name of 120 characters or fewer.")
 	}
 	if in.StartedAt.IsZero() {
 		in.StartedAt = time.Now()
@@ -146,8 +145,8 @@ func start(c *gin.Context, r request) (any, error) {
 	if err != nil {
 		return nil, invalid("Unknown time zone.")
 	}
-	created, err := r.tx.Exec(r.ctx, `INSERT INTO workouts(owner_id,id,title,started_at,local_day,body_weight_lb,time_zone,routine_id)
-        VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8) ON CONFLICT DO NOTHING`, r.owner, r.id, in.Title, in.StartedAt, in.StartedAt.In(zone).Format("2006-01-02"), in.BodyWeightLb, in.TimeZone, routineID)
+	created, err := r.tx.Exec(r.ctx, `INSERT INTO workouts(owner_id,id,title,started_at,local_day,time_zone,routine_id)
+        VALUES ($1,$2,$3,$4,$5::date,$6,$7) ON CONFLICT DO NOTHING`, r.owner, r.id, in.Title, in.StartedAt, in.StartedAt.In(zone).Format("2006-01-02"), in.TimeZone, routineID)
 	if err != nil {
 		return nil, err
 	}

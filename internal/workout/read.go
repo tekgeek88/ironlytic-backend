@@ -9,7 +9,7 @@ import (
 
 const summaryJSON = `jsonb_build_object(
     'id',w.id, 'title',w.title, 'day',w.local_day, 'timeZone',w.time_zone, 'startedAt',w.started_at,
-    'endedAt',w.ended_at, 'bodyWeightLb',w.body_weight_lb, 'routineId',w.routine_id,
+    'endedAt',w.ended_at, 'routineId',w.routine_id,
     'warmupCount',(SELECT count(*) FROM workout_sets s WHERE (s.owner_id,s.workout_id)=(w.owner_id,w.id) AND s.kind='warmup'),
     'setCount',(SELECT count(*) FROM workout_sets s WHERE (s.owner_id,s.workout_id)=(w.owner_id,w.id)))`
 

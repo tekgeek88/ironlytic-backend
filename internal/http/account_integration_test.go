@@ -24,7 +24,13 @@ func TestAccountPreferencesExportAndDeletion(t *testing.T) {
 	}
 	workoutID := uuid.Must(uuid.NewV4()).String()
 	w := "/workouts/" + workoutID
-	request("PUT", w, `{"title":"My session"}`, owner, 200)
+	// Cached clients may still submit the retired measurement.
+	request("PUT", w, `{"title":"My session","bodyWeightLb":175}`, owner, 200)
+	for _, path := range []string{w, "/workouts"} {
+		if strings.Contains(request("GET", path, "", owner, 200).Body.String(), "bodyWeightLb") {
+			t.Errorf("%s included retired body weight", path)
+		}
+	}
 	request("PUT", w, `{"title":"Other user's session"}`, other, 200)
 	var category struct{ ID string }
 	var exercise struct{ Slug string }
@@ -58,12 +64,12 @@ func TestAccountPreferencesExportAndDeletion(t *testing.T) {
 		t.Fatal("missing private download headers")
 	}
 	export := result.Body.String()
-	for _, fragment := range []string{"My session", "My category", "My private exercise", "My set note", "profile-owner@example.test", "My own routine", target} {
+	for _, fragment := range []string{"My session", "My category", "My private exercise", "My set note", "profile-owner@example.test", "My own routine", `"weight_lb":20`, target} {
 		if !strings.Contains(export, fragment) {
 			t.Errorf("export missing %q", fragment)
 		}
 	}
-	for _, fragment := range []string{"Other user's session", "profile-other@example.test", "password_hash", "token_hash", "create_fingerprint", owner.Value} {
+	for _, fragment := range []string{"Other user's session", "profile-other@example.test", "password_hash", "token_hash", "create_fingerprint", "body_weight_lb", "bodyWeightLb", owner.Value} {
 		if strings.Contains(export, fragment) {
 			t.Errorf("unexpected data included in export")
 		}

@@ -124,7 +124,7 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 		{"exercises", "exercise_catalog", "name,slug"},
 		{"routines", "routines", "position,id"},
 		{"routineExercises", "routine_exercises", "routine_id,position"},
-		{"workouts", "workouts", "started_at,id"},
+		{"workouts", "(SELECT owner_id,id,title,started_at,local_day,time_zone,ended_at,routine_id FROM workouts)", "started_at,id"},
 		{"workoutExercises", "workout_exercises", "workout_id,position"},
 		{"plannedSets", "workout_targets", "workout_id,exercise_slug,position"},
 		{"sets", "workout_sets", "workout_id,exercise_slug,position"},
