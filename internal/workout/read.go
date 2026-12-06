@@ -28,8 +28,7 @@ func list(_ *gin.Context, r request) (any, error) {
 func detail(_ *gin.Context, r request) (any, error) {
 	const sql = "SELECT " + summaryJSON + ` || jsonb_build_object(
         'sourceRoutine',(SELECT jsonb_build_object('id',rt.id,'name',rt.name,'revision',rt.revision) FROM routines rt WHERE (rt.owner_id,rt.id)=(w.owner_id,w.routine_id)),
-        'timer',(SELECT jsonb_build_object('setId',a.set_id,'slug',a.exercise_slug,'targetId',a.target_id,'kind',a.kind,
-            'startedAt',a.started_at,'stoppedAt',a.stopped_at) FROM workout_set_timers a WHERE (a.owner_id,a.workout_id)=(w.owner_id,w.id)),
+        'timer',null,
         'exercises',COALESCE((
         SELECT jsonb_agg(` + exerciseJSON + ` || ` + exerciseTargetsJSON + ` || jsonb_build_object('sets',COALESCE((
             SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'revision',s.revision,
