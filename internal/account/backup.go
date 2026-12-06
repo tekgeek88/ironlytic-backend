@@ -248,7 +248,7 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 		}
 	}
 	for _, e := range b.Exercises {
-		if !validPrivate(e.Slug) || !validName(e.Name) || len(e.Hint) > 4000 || utf8.RuneCountInString(e.Load) > 40 {
+		if !validPrivate(e.Slug) || !validName(e.Name) || len(e.Hint) > 4000 || strings.ContainsRune(e.Hint, 0) || strings.ContainsRune(e.Load, 0) || utf8.RuneCountInString(e.Load) > 40 {
 			return badBackup
 		}
 		if _, dup := definitions[e.Slug]; dup {
@@ -373,7 +373,7 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 		s := &b.Sets[i]
 		e := definitions[s.Slug]
 		x := exercises[s.sessionRef]
-		if x == nil || !validID(s.ID) || s.Position <= 0 || s.Revision <= 0 || s.Tracking != e.Tracking || !storedDecimal(s.Weight) || !storedDecimal(s.Distance) || !storedInstant(s.Start) || !storedInstant(s.Logged) || utf8.RuneCountInString(s.Note) > 1000 ||
+		if x == nil || !validID(s.ID) || s.Position <= 0 || s.Revision <= 0 || s.Tracking != e.Tracking || !storedDecimal(s.Weight) || !storedDecimal(s.Distance) || !storedInstant(s.Start) || !storedInstant(s.Logged) || utf8.RuneCountInString(s.Note) > 1000 || strings.ContainsRune(s.Note, 0) ||
 			s.Rest != nil && *s.Rest < 0 || s.Start != nil && (s.Logged == nil || s.Logged.Before(*s.Start)) {
 			return badBackup
 		}

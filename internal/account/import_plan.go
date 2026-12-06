@@ -160,6 +160,7 @@ func makePlan(owner uuid.UUID, src, dst *backup) *importPlan {
 	type workoutKey struct{ name, started string }
 	key := func(w session) workoutKey { return workoutKey{nameKey(w.Title), w.Started.String()} }
 	byStart := map[workoutKey][]*session{}
+	usedWorkouts := map[string]bool{}
 	var active *session
 	for i := range dst.Workouts {
 		w := &dst.Workouts[i]
@@ -187,7 +188,10 @@ func makePlan(owner uuid.UUID, src, dst *backup) *importPlan {
 		if len(candidates) > 0 {
 			if len(candidates) != 1 || !sameSession(w, *candidates[0]) {
 				p.conflict("Workout", w.Title)
+			} else if usedWorkouts[candidates[0].ID] {
+				p.Conflicts = append(p.Conflicts, fmt.Sprintf("Multiple workouts named %q match the same destination session at this start time.", w.Title))
 			} else {
+				usedWorkouts[candidates[0].ID] = true
 				p.Skipped.Workouts++
 				p.Skipped.Sets += count
 			}
