@@ -1,8 +1,7 @@
 diff --git a/apps/ironlytic/backend/overlays/staging/deployment.yaml b/apps/ironlytic/backend/overlays/staging/deployment.yaml
-index a7ab6ab..6937c64 100644
 --- a/apps/ironlytic/backend/overlays/staging/deployment.yaml
 +++ b/apps/ironlytic/backend/overlays/staging/deployment.yaml
-@@ -13,9 +13,12 @@ spec:
+@@ -13,6 +13,10 @@
      spec:
        containers:
          - name: ironlytic-backend
@@ -10,13 +9,17 @@ index a7ab6ab..6937c64 100644
 +            httpGet:
 +              path: /readyz
 +              port: 8080
+           env:
+             - name: PASSWORD_RESET_WEB_ORIGIN
+               value: https://staging.ironlytic.com
+@@ -23,6 +27,6 @@
+                   key: RESEND_API_KEY
            envFrom:
              - configMapRef:
 -                name: ironlytic-backend-staging-config
 +                name: ironlytic-backend-staging-pilot-config
              - secretRef:
 -                name: ironlytic-backend-staging-secret
--
 +                name: ironlytic-backend-staging-pilot-runtime
 diff --git a/apps/ironlytic/backend/overlays/staging/migrations/db-migrate-job.yaml b/apps/ironlytic/backend/overlays/staging/migrations/db-migrate-job.yaml
 index baeea09..53a40ac 100644
