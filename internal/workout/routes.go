@@ -87,6 +87,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	route("GET", "/workouts", list)
 	route("PUT", "/workouts/:workoutId", start)
 	route("GET", "/workouts/:workoutId", detail)
+	route("GET", "/workouts/:workoutId/exercises/:slug/previous-sets", previousSets)
 	route("DELETE", "/workouts/:workoutId", discardEmpty)
 	route("PUT", "/workouts/:workoutId/finish", finish)
 	route("PUT", "/workouts/:workoutId/exercises/:slug", addExercise)
