@@ -1,6 +1,10 @@
 package workout
 
-import "math"
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+)
 
 // API measurements are canonical; unit preferences only affect display and input.
 type measurements struct {
@@ -50,4 +54,15 @@ func (m measurements) validFor(trackingType string, supportsSide, requireActual 
 	default:
 		return false
 	}
+}
+
+// ValidBackupSet checks exported measurements against the same rules as the workout editor.
+func ValidBackupSet(data []byte, tracking string, supportsSide, actual bool) bool {
+	var t routineTarget
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&t) != nil || (t.Kind != "normal" && t.Kind != "warmup") {
+		return false
+	}
+	return (t.RestSec == nil || (*t.RestSec >= 0 && *t.RestSec <= 3600)) && t.validFor(tracking, supportsSide, actual)
 }

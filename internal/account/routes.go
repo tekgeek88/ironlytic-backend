@@ -52,6 +52,8 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 		}
 		c.JSON(http.StatusOK, settings)
 	})
+	account.POST("/import/preview", importBackup(db, true))
+	account.POST("/import", importBackup(db, false))
 	account.GET("/export", func(c *gin.Context) {
 		user := c.MustGet(middleware.CurrentUserKey).(*domain.User)
 		ctx := c.Request.Context()
@@ -117,7 +119,20 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	data := map[string]any{"schemaVersion": 2, "exportedAt": time.Now().UTC(), "profile": profile}
+	data, err := trainingRows(ctx, tx, user.ID.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	data["schemaVersion"] = 2
+	data["exportedAt"] = time.Now().UTC()
+	data["profile"] = profile
+	return data, nil
+}
+
+// A nil workout selection exports the whole account. The importer only reads
+// history for sessions which can match this upload (and the current active one).
+func trainingRows(ctx context.Context, tx pgx.Tx, owner string, workoutIDs []string) (map[string]any, error) {
+	data := map[string]any{}
 	// These are fixed training tables. Credentials, session tokens and deletion receipts are never exported.
 	sections := []struct{ name, table, order string }{
 		{"categories", "exercise_categories", "name,id"},
@@ -131,8 +146,22 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 		{"completedTargets", "workout_target_completions", "workout_id,exercise_slug,target_id"},
 	}
 	for _, section := range sections {
-		query := "SELECT to_jsonb(record) - 'owner_id' - 'create_fingerprint' FROM " + section.table + " AS record WHERE owner_id=$1 ORDER BY " + section.order
-		rows, err := tx.Query(ctx, query, user.ID)
+		query := "SELECT to_jsonb(record) - 'owner_id' - 'create_fingerprint' FROM " + section.table + " AS record WHERE owner_id=$1"
+		args := []any{owner}
+		if workoutIDs != nil {
+			key := ""
+			switch section.name {
+			case "workouts":
+				key = "id"
+			case "workoutExercises", "plannedSets", "sets", "completedTargets":
+				key = "workout_id"
+			}
+			if key != "" {
+				query += " AND " + key + "=ANY($2::text[]::uuid[])"
+				args = append(args, workoutIDs)
+			}
+		}
+		rows, err := tx.Query(ctx, query+" ORDER BY "+section.order, args...)
 		if err != nil {
 			return nil, err
 		}
