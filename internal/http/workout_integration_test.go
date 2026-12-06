@@ -115,10 +115,19 @@ func newIsolatedRuntimeDB(t *testing.T) *pgxpool.Pool {
 	return runtimePool
 }
 
-func newWorkoutTestAPI(t *testing.T) (func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, func(string) *http.Cookie) {
+func newWorkoutTestRouter(t *testing.T) http.Handler {
 	t.Helper()
 	pool := newIsolatedRuntimeDB(t)
-	router := api.NewRouter(config.Config{SessionCookieName: "ironlytic_test", SessionTTLHours: 1, CORSAllowedOrigins: []string{"http://localhost"}}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
+	return api.NewRouter(config.Config{SessionCookieName: "ironlytic_test", SessionTTLHours: 1, CORSAllowedOrigins: []string{"http://localhost"}}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
+}
+
+func newWorkoutTestAPI(t *testing.T) (func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, func(string) *http.Cookie) {
+	t.Helper()
+	return workoutTestClient(t, newWorkoutTestRouter(t))
+}
+
+func workoutTestClient(t *testing.T, router http.Handler) (func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, func(string) *http.Cookie) {
+	t.Helper()
 	request := func(method, path, body string, cookie *http.Cookie, status int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, "/api/v1"+path, bytes.NewBufferString(body))
