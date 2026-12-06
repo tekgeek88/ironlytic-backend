@@ -117,7 +117,7 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	data := map[string]any{"schemaVersion": 1, "exportedAt": time.Now().UTC(), "profile": profile}
+	data := map[string]any{"schemaVersion": 2, "exportedAt": time.Now().UTC(), "profile": profile}
 	// These are fixed training tables. Credentials, session tokens and deletion receipts are never exported.
 	sections := []struct{ name, table, order string }{
 		{"categories", "exercise_categories", "name,id"},

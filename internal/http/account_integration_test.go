@@ -64,7 +64,7 @@ func TestAccountPreferencesExportAndDeletion(t *testing.T) {
 		t.Fatal("missing private download headers")
 	}
 	export := result.Body.String()
-	for _, fragment := range []string{"My session", "My category", "My private exercise", "My set note", "profile-owner@example.test", "My own routine", `"weight_lb":20`, target} {
+	for _, fragment := range []string{`"schemaVersion":2`, "My session", "My category", "My private exercise", "My set note", "profile-owner@example.test", "My own routine", `"weight_lb":20`, target} {
 		if !strings.Contains(export, fragment) {
 			t.Errorf("export missing %q", fragment)
 		}
