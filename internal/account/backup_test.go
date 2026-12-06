@@ -3,6 +3,9 @@ package account
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gofrs/uuid/v5"
 )
 
 func TestReadEmptyVersionTwoBackup(t *testing.T) {
@@ -29,5 +32,37 @@ func TestReadEmptyVersionTwoBackup(t *testing.T) {
 				t.Fatal("expected an invalid backup")
 			}
 		})
+	}
+}
+
+func TestDistinctWorkoutsWithIdenticalStartAndContent(t *testing.T) {
+	owner := uuid.Must(uuid.NewV4())
+	start := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
+	end := start.Add(30 * time.Minute)
+	reps := int32(8)
+	newSession := func() session {
+		workoutID := uuid.Must(uuid.NewV4()).String()
+		ref := sessionRef{Workout: workoutID, Slug: "crunch"}
+		return session{
+			ID: workoutID, Title: "Workout A", Started: start, Ended: &end, Day: "2026-01-02", Zone: "UTC",
+			Exercises: []*sessionExercise{{sessionRef: ref, Sets: []*loggedSet{{
+				sessionRef: ref, ID: uuid.Must(uuid.NewV4()).String(), Tracking: "reps", Kind: "normal", Reps: &reps,
+			}}}},
+		}
+	}
+	src := &backup{Workouts: []session{newSession(), newSession()}}
+	want := importCounts{Workouts: 2, Sets: 2}
+	first := makePlan(owner, src, &backup{})
+	if first.Added != want || len(first.workouts) != 2 || first.workouts[0].ID == first.workouts[1].ID || len(first.Conflicts) > 0 {
+		t.Fatalf("fresh destination must retain both sessions: %+v", first.importSummary)
+	}
+	repeat := makePlan(owner, src, &backup{Workouts: first.workouts})
+	if repeat.Skipped != want || repeat.Added != (importCounts{}) || len(repeat.Conflicts) > 0 {
+		t.Fatalf("repeated import must identify each session separately: %+v", repeat.importSummary)
+	}
+	// This independent destination has a single session with matching content and no matching source ID.
+	ambiguous := makePlan(owner, src, &backup{Workouts: []session{newSession()}})
+	if len(ambiguous.Conflicts) == 0 || ambiguous.Skipped.Workouts > 1 {
+		t.Fatalf("one existing session cannot account for two source sessions: %+v", ambiguous.importSummary)
 	}
 }
