@@ -80,9 +80,15 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	route("PATCH", "/routines/:routineId", updateRoutine)
 	route("DELETE", "/routines/:routineId", deleteRoutine)
 	timerPath := "/workouts/:workoutId/exercises/:slug/sets/:setId/timer"
-	route("PUT", timerPath, startSetTimer)
-	route("PUT", timerPath+"/stop", stopSetTimer)
-	route("DELETE", timerPath, cancelSetTimer)
+	// A cached client can still request a timer. It can reload and log its
+	// measurements through the normal set endpoint.
+	timerRetired := func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		c.JSON(http.StatusGone, gin.H{"error": gin.H{"code": "timer_retired", "message": "Set timers have been retired. Refresh to log your set manually."}})
+	}
+	group.PUT(timerPath, timerRetired)
+	group.PUT(timerPath+"/stop", timerRetired)
+	group.DELETE(timerPath, timerRetired)
 	route("GET", "/exercises/:slug/history", history)
 	route("GET", "/workouts", list)
 	route("PUT", "/workouts/:workoutId", start)
@@ -189,11 +195,6 @@ func finish(c *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	if open {
-		if timer, err := r.timer(); err != nil {
-			return nil, err
-		} else if timer != nil {
-			return nil, conflict("Log or cancel the timed set before finishing.")
-		}
 		empty, err := r.empty()
 		if err != nil {
 			return nil, err
@@ -264,7 +265,6 @@ func addExercise(_ *gin.Context, r request) (any, error) {
 
 type setInput struct {
 	measurements
-	Timed    bool
 	Kind     string
 	Note     string
 	Revision int
@@ -315,9 +315,6 @@ func saveSet(c *gin.Context, r request) (any, error) {
 		}
 		if tag.RowsAffected() == 0 {
 			return nil, conflict("This set was deleted. Reload the workout before logging another set.")
-		}
-		if err := r.finishSetTiming(id, in.TargetID, in.Timed); err != nil {
-			return nil, err
 		}
 		if in.TargetID != "" {
 			if err := r.bindTarget(in.TargetID, id); err != nil {
