@@ -136,7 +136,7 @@ func trainingRows(ctx context.Context, tx pgx.Tx, owner string, workoutIDs []str
 	// These are fixed training tables. Credentials, session tokens and deletion receipts are never exported.
 	sections := []struct{ name, table, order string }{
 		{"categories", "exercise_categories", "name,id"},
-		{"exercises", "exercise_catalog", "name,slug"},
+		{"exercises", "(SELECT owner_id,slug,name,category_id,load_label,tracking_type,supports_side,measurement_hint,archived FROM exercise_catalog)", "name,slug"},
 		{"routines", "routines", "position,id"},
 		{"routineExercises", "routine_exercises", "routine_id,position"},
 		{"workouts", "(SELECT owner_id,id,title,started_at,local_day,time_zone,ended_at,routine_id FROM workouts)", "started_at,id"},
