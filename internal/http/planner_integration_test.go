@@ -13,7 +13,7 @@ import (
 
 func TestStagingPlannerExample(t *testing.T) {
 	pool := newIsolatedRuntimeDB(t)
-	router := api.NewRouter(config.Config{AppEnv: "staging", SessionCookieName: "ironlytic_test", SessionTTLHours: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
+	router := api.NewRouter(config.Config{CORSAllowedOrigins: []string{"http://localhost"}, AppEnv: "staging", SessionCookieName: "ironlytic_test", SessionTTLHours: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
 	call, register := workoutTestClient(t, router)
 	owner := register("planner@example.test")
 	call("GET", "/planner/options", "", nil, 401)
