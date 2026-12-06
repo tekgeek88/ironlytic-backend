@@ -75,6 +75,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	registerCatalog(route)
 	route("GET", "/routines", listRoutines)
 	route("PUT", "/routines/:routineId", createRoutine)
+	route("PUT", "/routines/:routineId/name", renameRoutine)
 	route("PATCH", "/routines/:routineId", updateRoutine)
 	route("DELETE", "/routines/:routineId", deleteRoutine)
 	timerPath := "/workouts/:workoutId/exercises/:slug/sets/:setId/timer"

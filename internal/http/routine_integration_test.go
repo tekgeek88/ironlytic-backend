@@ -275,6 +275,18 @@ func TestTimedSetsAndRoutineMaintenance(t *testing.T) {
 	if target := updated.Exercises[0].Targets[1]; target.RepMin != 8 || target.RepMax != 12 || target.RestSec != 75 {
 		t.Fatalf("lost target range or rest: %+v", target)
 	}
+	rename := rt + "/name"
+	renameBody := `{"previousName":"A","name":"  Renamed A  "}`
+	request("PUT", rename, renameBody, other, 404)
+	request("PUT", rename, `{"previousName":"A","name":" "}`, owner, 400)
+	request("PUT", "/routines/"+id(), strings.Replace(plan, `"A"`, `"Taken"`, 1), owner, 200)
+	request("PUT", rename, `{"previousName":"A","name":" taken "}`, owner, 409)
+	request("PUT", rename, renameBody, owner, 200)
+	request("PUT", rename, renameBody, owner, 200)
+	request("PUT", rename, `{"previousName":"A","name":"Stale edit"}`, owner, 409)
+	if history := request("GET", w, "", owner, 200).Body.String(); !strings.Contains(history, `"title":"A"`) || !strings.Contains(history, `"name":"Renamed A"`) {
+		t.Fatal("renaming should preserve the logged workout title and update its linked routine name")
+	}
 	request("DELETE", rt, "", other, 200)
 	request("DELETE", rt, "", owner, 200)
 	if remaining := read(); remaining.SourceRoutine != nil || len(remaining.Exercises[0].Sets) != 2 || len(remaining.Exercises[0].Targets) != 2 {

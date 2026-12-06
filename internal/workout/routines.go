@@ -92,17 +92,13 @@ func createRoutine(c *gin.Context, r request) (any, error) {
 	} else if len(in.Exercises) == 0 || len(in.Exercises) > 100 {
 		return nil, invalid("Choose between one and 100 exercises.")
 	}
-	if in.Name == "" || len([]rune(in.Name)) > 120 {
-		return nil, invalid("Use a routine name between 1 and 120 characters.")
+	if err = validateRoutineName(in.Name); err != nil {
+		return nil, err
 	}
 	inserted, err := r.tx.Exec(r.ctx, `INSERT INTO routines(owner_id,id,name,create_fingerprint)
 		VALUES ($1,$2,$3,$4) ON CONFLICT (owner_id,id) DO NOTHING`, r.owner, id, in.Name, fingerprint[:])
 	if err != nil {
-		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.ConstraintName == "routines_owner_name" {
-			return nil, conflict("You already have a routine with that name. Choose another name.")
-		}
-		return nil, err
+		return nil, routineNameError(err)
 	}
 	if inserted.RowsAffected() == 0 {
 		var same bool
@@ -317,6 +313,49 @@ func updateRoutine(c *gin.Context, r request) (any, error) {
 	}
 	_, err = r.tx.Exec(r.ctx, "UPDATE routines SET revision=revision+1,last_update_id=$3 WHERE owner_id=$1 AND id=$2", r.owner, id, in.UpdateID)
 	return gin.H{"id": id}, err
+}
+
+func validateRoutineName(name string) error {
+	if name == "" || len([]rune(name)) > 120 {
+		return invalid("Use a routine name between 1 and 120 characters.")
+	}
+	return nil
+}
+
+func routineNameError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "routines_owner_name" {
+		return conflict("You already have a routine with that name. Choose another name.")
+	}
+	return err
+}
+
+func renameRoutine(c *gin.Context, r request) (any, error) {
+	id, err := uuid.FromString(c.Param("routineId"))
+	var in struct{ Name, PreviousName string }
+	if err != nil || c.ShouldBindJSON(&in) != nil || in.PreviousName == "" {
+		return nil, invalid("Select a routine and enter its new name.")
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if err := validateRoutineName(in.Name); err != nil {
+		return nil, err
+	}
+	var current string
+	err = r.tx.QueryRow(r.ctx, "SELECT name FROM routines WHERE owner_id=$1 AND id=$2 FOR UPDATE", r.owner, id).Scan(&current)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, problem{404, "not_found", "This routine could not be found."}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if current == in.Name {
+		return gin.H{"id": id}, nil
+	}
+	if current != in.PreviousName {
+		return nil, conflict("This routine was renamed. Reload Routines to see its current name.")
+	}
+	_, err = r.tx.Exec(r.ctx, "UPDATE routines SET name=$3 WHERE owner_id=$1 AND id=$2", r.owner, id, in.Name)
+	return gin.H{"id": id}, routineNameError(err)
 }
 
 func deleteRoutine(c *gin.Context, r request) (any, error) {
