@@ -295,3 +295,63 @@ func TestTimedSetsAndRoutineMaintenance(t *testing.T) {
 	request("GET", next, "", owner, 200)
 	request("PUT", "/routines/"+id(), plan, owner, 200)
 }
+
+func TestEditRoutinePlanInPlace(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner, other := register("plan-editor@example.test"), register("other-plan-editor@example.test")
+	id := func() string { return uuid.Must(uuid.NewV4()).String() }
+	routineID := id()
+	path := "/routines/" + routineID
+	original := `{"name":"Workout A","exercises":[{"slug":"hammer-curl","targets":[{"kind":"warmup","weightLb":15,"reps":8},{"weightLb":25,"reps":8}]},{"slug":"crunch","targets":[]}]}`
+	request("PUT", path, original, owner, 200)
+	start := func() string {
+		w := "/workouts/" + id()
+		request("PUT", w, fmt.Sprintf(`{"routineId":%q}`, routineID), owner, 200)
+		return w
+	}
+	w := start()
+	read := func(path string) string { return request("GET", path, "", owner, 200).Body.String() }
+	before := read(w)
+	plan := `{"revision":1,"name":"Revised A","exercises":[{"slug":"crunch","targets":[{"reps":12}]},{"slug":"hammer-curl","targets":[{"kind":"warmup","weightLb":15,"reps":8},{"weightLb":30,"repMin":8,"repMax":12,"restSec":75}]},{"slug":"side-plank","targets":[{"durationSec":30,"side":"left"}]}]}`
+	request("PUT", path+"/plan", plan, other, 404)
+	request("PUT", path+"/plan", strings.Replace(plan, "side-plank", "unknown-slug", 1), owner, 404)
+	if got := read("/routines"); !strings.Contains(got, `"revision":1`) || strings.Contains(got, "Revised A") {
+		t.Fatal("invalid plan partially modified the routine")
+	}
+	request("PUT", path+"/plan", plan, owner, 200)
+	request("PUT", path+"/plan", plan, owner, 200)
+	request("PUT", path+"/plan", strings.Replace(plan, "Revised A", "Stale edit", 1), owner, 409)
+	exercises := func(body string) json.RawMessage {
+		var result struct{ Exercises json.RawMessage }
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Exercises
+	}
+	if string(exercises(before)) != string(exercises(read(w))) {
+		t.Fatal("editing changed the active workout snapshot")
+	}
+	request("PUT", w+"/exercises/hammer-curl/sets/"+id(), `{"weightLb":25,"reps":8,"kind":"normal"}`, owner, 200)
+	request("PUT", w+"/finish", "{}", owner, 200)
+	finished := string(exercises(read(w)))
+	next := start()
+	var detail struct {
+		Exercises []struct {
+			Slug    string
+			Targets []struct{ RepMax, RestSec, WeightLb int }
+		}
+	}
+	if err := json.Unmarshal([]byte(read(next)), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Exercises) != 3 || detail.Exercises[0].Slug != "crunch" || detail.Exercises[1].Slug != "hammer-curl" || detail.Exercises[2].Slug != "side-plank" || len(detail.Exercises[1].Targets) != 2 {
+		t.Fatalf("wrong exercise order or sets: %+v", detail)
+	}
+	if target := detail.Exercises[1].Targets[1]; target.WeightLb != 30 || target.RepMax != 12 || target.RestSec != 75 {
+		t.Fatalf("wrong prescription: %+v", target)
+	}
+	request("PUT", path+"/plan", `{"revision":2,"name":"Revised A","exercises":[{"slug":"crunch","targets":[]}]}`, owner, 200)
+	if string(exercises(read(w))) != finished || !strings.Contains(read("/routines"), `"revision":3`) {
+		t.Fatal("removing exercises changed a finished workout or skipped the revision check")
+	}
+}

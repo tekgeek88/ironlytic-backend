@@ -43,10 +43,10 @@ func listRoutines(_ *gin.Context, r request) (any, error) {
 		WHERE w.owner_id=$1 AND w.ended_at IS NOT NULL
 		ORDER BY w.ended_at DESC,w.started_at DESC,w.id DESC LIMIT 1
 	), mine AS (
-		SELECT id,name,position FROM routines WHERE owner_id=$1
+		SELECT id,name,position,revision FROM routines WHERE owner_id=$1
 	)
 	SELECT jsonb_build_object('routines',COALESCE((
-		SELECT jsonb_agg(jsonb_build_object('id',rt.id,'name',rt.name,'exercises',COALESCE((
+		SELECT jsonb_agg(jsonb_build_object('id',rt.id,'name',rt.name,'revision',rt.revision,'exercises',COALESCE((
 			SELECT jsonb_agg(jsonb_build_object('slug',e.slug,'name',e.name,'trackingType',e.tracking_type,
 				'loadLabel',e.load_label,'supportsSide',e.supports_side,'archived',e.archived,'targets',rx.targets) ORDER BY rx.position)
 			FROM routine_exercises rx JOIN exercise_catalog e ON e.slug=rx.exercise_slug
@@ -315,6 +315,56 @@ func updateRoutine(c *gin.Context, r request) (any, error) {
 	return gin.H{"id": id}, err
 }
 
+func editRoutinePlan(c *gin.Context, r request) (any, error) {
+	id, err := uuid.FromString(c.Param("routineId"))
+	var in struct {
+		Name      string
+		Revision  int
+		Exercises []routineExercise
+	}
+	if err != nil || c.ShouldBindJSON(&in) != nil || in.Revision < 1 {
+		return nil, invalid("Select a saved routine to edit.")
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if err := validateRoutineName(in.Name); err != nil {
+		return nil, err
+	}
+	if len(in.Exercises) == 0 || len(in.Exercises) > 100 {
+		return nil, invalid("Choose between one and 100 exercises.")
+	}
+	// An identical retry after a lost response succeeds without rewriting the plan.
+	intent, err := json.Marshal(in)
+	if err != nil {
+		return nil, err
+	}
+	updateID := uuid.NewV5(id, string(intent))
+	var revision int
+	var retried bool
+	err = r.tx.QueryRow(r.ctx, `SELECT revision,last_update_id IS NOT DISTINCT FROM $3
+		FROM routines WHERE owner_id=$1 AND id=$2 FOR UPDATE`, r.owner, id, updateID).Scan(&revision, &retried)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, problem{404, "not_found", "This routine could not be found."}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if retried {
+		return gin.H{"id": id, "revision": revision}, nil
+	}
+	if revision != in.Revision {
+		return nil, conflict("This routine changed. Close the editor and reopen it to load the latest plan.")
+	}
+	_, err = r.tx.Exec(r.ctx, `UPDATE routines SET name=$3,revision=revision+1,last_update_id=$4
+		WHERE owner_id=$1 AND id=$2`, r.owner, id, in.Name, updateID)
+	if err != nil {
+		return nil, routineNameError(err)
+	}
+	if _, err = r.tx.Exec(r.ctx, "DELETE FROM routine_exercises WHERE owner_id=$1 AND routine_id=$2", r.owner, id); err != nil {
+		return nil, err
+	}
+	return gin.H{"id": id, "revision": revision + 1}, r.writeRoutineExercises(id, in.Exercises)
+}
+
 func validateRoutineName(name string) error {
 	if name == "" || len([]rune(name)) > 120 {
 		return invalid("Use a routine name between 1 and 120 characters.")
@@ -354,7 +404,7 @@ func renameRoutine(c *gin.Context, r request) (any, error) {
 	if current != in.PreviousName {
 		return nil, conflict("This routine was renamed. Reload Routines to see its current name.")
 	}
-	_, err = r.tx.Exec(r.ctx, "UPDATE routines SET name=$3 WHERE owner_id=$1 AND id=$2", r.owner, id, in.Name)
+	_, err = r.tx.Exec(r.ctx, "UPDATE routines SET name=$3,revision=revision+1,last_update_id=NULL WHERE owner_id=$1 AND id=$2", r.owner, id, in.Name)
 	return gin.H{"id": id}, routineNameError(err)
 }
 
