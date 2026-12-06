@@ -25,6 +25,8 @@ type request struct {
 	Constraints constraints `json:"constraints"`
 }
 type exercise struct {
+	TrackingType string `json:"trackingType"`
+	LoadLabel    string `json:"loadLabel"`
 	Slug         string `json:"slug"`
 	Name         string `json:"name"`
 	Movement     string `json:"movement"`
@@ -138,7 +140,7 @@ func (s service) interpret(c *gin.Context) {
 	c.JSON(200, gin.H{"constraints": p, "simulated": in.Example})
 }
 func (s service) choices(c *gin.Context, p constraints) ([]exercise, error) {
-	rows, err := s.db.Query(c.Request.Context(), `SELECT slug,name,movement,supports_side FROM exercise_catalog
+	rows, err := s.db.Query(c.Request.Context(), `SELECT tracking_type,load_label,slug,name,movement,supports_side FROM exercise_catalog
  WHERE owner_id IS NULL AND NOT archived AND tracking_type IN ('reps','weight_reps') AND movement IS NOT NULL
  AND category_id=ANY($1) AND equipment_matches(equipment_options,$2) ORDER BY slug`, categories[p.Focus], p.Equipment)
 	if err != nil {

@@ -90,6 +90,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	group.PUT(timerPath+"/stop", timerRetired)
 	group.DELETE(timerPath, timerRetired)
 	route("GET", "/exercises/:slug/history", history)
+	route("GET", "/exercises/:slug/planner-target", plannerTarget)
 	route("GET", "/workouts", list)
 	route("PUT", "/workouts/:workoutId", start)
 	route("GET", "/workouts/:workoutId", detail)
