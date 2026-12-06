@@ -188,7 +188,7 @@ func TestRoutinePrivateDefinitionsAndArchivedStarts(t *testing.T) {
 	request("PUT", workoutPath, start, owner, 200)
 }
 
-func TestTimedSetsAndRoutineMaintenance(t *testing.T) {
+func TestRoutineMaintenance(t *testing.T) {
 	request, register := newWorkoutTestAPI(t)
 	owner, other := register("timer-owner@example.test"), register("timer-other@example.test")
 	id := func() string { return uuid.Must(uuid.NewV4()).String() }
@@ -200,17 +200,13 @@ func TestTimedSetsAndRoutineMaintenance(t *testing.T) {
 	request("PUT", "/routines/"+id(), plan, other, 200)
 	request("PUT", w, fmt.Sprintf(`{"routineId":%q}`, routineID), owner, 200)
 	type detail struct {
-		Timer         *struct{ SetID, StartedAt, StoppedAt string }
 		SourceRoutine *struct{ Revision int }
 		Exercises     []struct {
 			Targets []struct {
 				ID                      string
 				RepMin, RepMax, RestSec int
 			}
-			Sets []struct {
-				TimedStartedAt, LoggedAt string
-				RestBeforeSec            *int
-			}
+			Sets []struct{ ID string }
 		}
 	}
 	read := func() detail {
@@ -226,37 +222,8 @@ func TestTimedSetsAndRoutineMaintenance(t *testing.T) {
 	logWarm := fmt.Sprintf(`{"weightLb":10,"reps":5,"kind":"warmup","targetId":%q}`, targets[0].ID)
 	logWork := fmt.Sprintf(`{"weightLb":25,"reps":9,"kind":"normal","targetId":%q}`, targets[1].ID)
 	request("PUT", warm, logWarm, owner, 200)
-	timer := work + "/timer"
-	start := fmt.Sprintf(`{"kind":"normal","targetId":%q}`, targets[1].ID)
-	request("PUT", timer, start, other, 404)
-	request("PUT", timer, start, owner, 200)
-	started := read().Timer
-	if started == nil || started.StartedAt == "" || started.StoppedAt != "" {
-		t.Fatalf("bad start: %+v", started)
-	}
-	request("PUT", timer, start, owner, 200)
-	if read().Timer.StartedAt != started.StartedAt {
-		t.Fatal("retry restarted timer")
-	}
-	request("PUT", sets+id()+"/timer", start, owner, 409)
-	request("PUT", w+"/finish", "{}", owner, 409)
-	request("PUT", timer+"/stop", "{}", owner, 200)
-	stopped := read().Timer.StoppedAt
-	if stopped == "" {
-		t.Fatal("timer did not stop")
-	}
-	request("PUT", timer+"/stop", "{}", owner, 200)
 	request("PUT", work, logWork, owner, 200)
 	request("PUT", work, logWork, owner, 200)
-	recorded := read()
-	actual := recorded.Exercises[0].Sets[1]
-	if recorded.Timer != nil || len(recorded.Exercises[0].Sets) != 2 || actual.TimedStartedAt != started.StartedAt || actual.LoggedAt != stopped || actual.RestBeforeSec == nil {
-		t.Fatalf("wrong timing: %+v", recorded)
-	}
-	extra := sets + id() + "/timer"
-	request("PUT", extra, `{"kind":"warmup"}`, owner, 200)
-	request("DELETE", extra, "", owner, 200)
-	request("DELETE", extra, "", owner, 200)
 	request("PUT", w+"/finish", "{}", owner, 200)
 	update := fmt.Sprintf(`{"sourceWorkoutId":%q,"revision":1,"updateId":%q}`, workoutID, id())
 	request("PATCH", rt, update, other, 404)

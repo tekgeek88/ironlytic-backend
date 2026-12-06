@@ -115,15 +115,33 @@ func newIsolatedRuntimeDB(t *testing.T) *pgxpool.Pool {
 	return runtimePool
 }
 
-func newWorkoutTestRouter(t *testing.T) http.Handler {
-	t.Helper()
-	pool := newIsolatedRuntimeDB(t)
+func newWorkoutTestRouter(pool *pgxpool.Pool) http.Handler {
 	return api.NewRouter(config.Config{SessionCookieName: "ironlytic_test", SessionTTLHours: 1, CORSAllowedOrigins: []string{"http://localhost"}}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
 }
 
 func newWorkoutTestAPI(t *testing.T) (func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, func(string) *http.Cookie) {
 	t.Helper()
-	return workoutTestClient(t, newWorkoutTestRouter(t))
+	return workoutTestClient(t, newWorkoutTestRouter(newIsolatedRuntimeDB(t)))
+}
+
+// Seed records that were created by a previous release using the same owner
+// and runtime grants as the application. Each fixture must affect one row.
+func seedLegacyWorkoutRow(t *testing.T, pool *pgxpool.Pool, me *httptest.ResponseRecorder, sql string, args ...any) {
+	t.Helper()
+	var account struct{ User struct{ ID string } }
+	if err := json.Unmarshal(me.Body.Bytes(), &account); err != nil || account.User.ID == "" {
+		t.Fatalf("read fixture account: %v", err)
+	}
+	err := db.WithScope(t.Context(), pool, "ironlytic.owner_id", account.User.ID, func(tx pgx.Tx) error {
+		result, err := tx.Exec(t.Context(), sql, append([]any{account.User.ID}, args...)...)
+		if err == nil && result.RowsAffected() != 1 {
+			return fmt.Errorf("expected one legacy row, got %d", result.RowsAffected())
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func workoutTestClient(t *testing.T, router http.Handler) (func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, func(string) *http.Cookie) {

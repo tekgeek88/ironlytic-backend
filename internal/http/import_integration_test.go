@@ -50,7 +50,8 @@ type importWorkout struct {
 }
 
 func TestAccountImport(t *testing.T) {
-	router := newWorkoutTestRouter(t)
+	pool := newIsolatedRuntimeDB(t)
+	router := newWorkoutTestRouter(pool)
 	request, register := workoutTestClient(t, router)
 	source := register("import-source@example.test")
 	id := func() string { return uuid.Must(uuid.NewV4()).String() }
@@ -74,10 +75,11 @@ func TestAccountImport(t *testing.T) {
 	planned := workout(t, workoutPath, source).Exercises[0].Targets
 	sets := workoutPath + "/exercises/" + exercise.Slug + "/sets/"
 	request("PUT", sets+id(), fmt.Sprintf(`{"targetId":%q,"kind":"warmup","weightLb":10,"reps":5}`, planned[0].ID), source, 200)
-	timedSet := sets + id()
-	request("PUT", timedSet+"/timer", fmt.Sprintf(`{"targetId":%q,"kind":"normal"}`, planned[1].ID), source, 200)
-	request("PUT", timedSet+"/timer/stop", "{}", source, 200)
-	request("PUT", timedSet, fmt.Sprintf(`{"targetId":%q,"kind":"normal","weightLb":27.5,"reps":9,"timed":true,"note":"Increase next week"}`, planned[1].ID), source, 200)
+	timedSetID := id()
+	request("PUT", sets+timedSetID, fmt.Sprintf(`{"targetId":%q,"kind":"normal","weightLb":27.5,"reps":9,"note":"Increase next week"}`, planned[1].ID), source, 200)
+	seedLegacyWorkoutRow(t, pool, request("GET", "/auth/me", "", source, 200), `UPDATE workout_sets
+		SET timed_started_at=logged_at-interval '20 seconds', rest_before_sec=75
+		WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, workoutID, exercise.Slug, timedSetID)
 	request("PUT", workoutPath+"/finish", "{}", source, 200)
 	original := workout(t, workoutPath, source)
 	if row := original.Exercises[0].Sets[1]; row.TimedStartedAt == "" || row.LoggedAt == "" || row.RestBeforeSec == nil {
