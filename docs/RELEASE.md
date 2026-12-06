@@ -1,104 +1,15 @@
-# 🚀 Release Process
-## When main is stable and ready for production, we cut a new release using the following steps:
+# Release Ironlytic
 
-# 🧾 Step-by-Step Release Instructions
-### 1️⃣ Ensure you're on the latest main branch
-### Merge all completed features and bug fixes to main branch (squash and merge)
-```
-git checkout production
-git pull
-git checkout main
-git pull
-```
+The web app runs at `https://app.ironlytic.com` and the API at `https://api.ironlytic.com`. Each repository tests pushes to main. A version tag such as `v1.0.0` on a commit reachable from main runs the production workflow. It tests the code, publishes versioned Ironlytic images, and pins them in that component’s production overlay in tekgeek88/argocd-apps. Production Argo CD applications use manual sync. The landing page at ironlytic.com has its own application.
 
-# 2️⃣ Create a release branch with the target version
-```
-git checkout -b release/v0.1.0
-git merge production
-```
+## First launch on a fresh database
 
-# 3️⃣ Update version files and changelog
-### This is easiest at the step after you create the PR to prod because it will show you a list of commits
+1. Select the TLS-enabled PostgreSQL 16 host, confirm its identity and network path from the cluster, and confirm the database name `ironlytic_production` and the two production role names are unused. As the PostgreSQL administrator, connect to the host's `postgres` database and run `psql -X -f scripts/bootstrap-production.sql` with your normal connection options. This creates an empty database from template0 and marks it for the production migration hook. Staging data stays in staging. If bootstrap stops partway through, inspect the reported objects before resuming.
+2. In an admin psql session, set passwords with `\password ironlytic_production_owner` and `\password ironlytic_production_app`. Keep the migration credential outside the API container. In namespace `ironlytic-backend-production`, supply the Secret `ironlytic-backend-production-migration` with `DATABASE_URL` for the owner, database and TLS settings. Supply the separate Secret `ironlytic-backend-production-runtime` with `DB_HOST`, `DB_PORT`, and `DB_PASSWORD` for the app login. Provide CA configuration to both workloads when the host requires it.
+3. Configure encrypted off-host PostgreSQL backups on the selected host. Use a backup login able to read all rows under forced row security. Create a custom-format dump with `pg_dump -Fc`, restore with `pg_restore --exit-on-error` into a separate verification database with the roles available, and record the backup location and restore result. Repeat against the migrated schema before admitting users. CI also rehearses fresh installation, repeat migration, and dump/restore against disposable PostgreSQL 16. The CI archive is disposable.
+4. Confirm both HTTPS routes, edge access policy and TLS upstream of ingress before opening access. Publish a backend release tag at the verified main commit and check the exact API and migration image tags under `apps/ironlytic/backend/overlays/production`. Sync `ironlytic-backend-production` in Argo CD. The PreSync hook verifies the marked production database, applies migrations, and grants the runtime role its table privileges. Check database readiness at `https://api.ironlytic.com/readyz`.
+5. Publish the corresponding web release tag and sync `ironlytic-web-production`. Verify a synthetic workout from routine creation through completion and progress at `https://app.ironlytic.com`. Configure DNS and edge routing through the operator’s existing ingress setup.
 
-# 4️⃣ Commit your release updates
-```
-git add .
-git commit -m "Release v0.1.0"
-```
+## Subsequent releases
 
-# 5️⃣ Push release branch to GitHub
-```
-git push origin release/v0.1.0
-```
-
-# 6️⃣ Open a Pull Request:
-### - Base: production
-### - Compare: release/v0.1.0
-### - Get review and approval
-
-# 7️⃣ After merge, create a git tag on production
-```
-git checkout production
-git pull
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-# 8️⃣ Ensure production is up-to-date after the release and merge into main
-```
-git checkout production
-git pull
-git checkout main
-git pull
-git merge production
-git push
-```
-
-
-
-
-# 🔥 Hotfix Process
-## Use this flow when you need to patch a production issue quickly.
-
-# 1️⃣ Checkout and update production
-```
-git checkout production
-git pull
-```
-
-# 2️⃣ Create a hotfix branch from production
-```
-git checkout -b hotfix/QME-1234_hotfix_fix-login-crash
-```
-
-# 3️⃣ Make the fix and commit it
-```
-git add .
-git commit -m "Fix login crash affecting production users"
-```
-
-# 4️⃣ Push the hotfix branch and open PR → production
-```
-git push origin hotfix/QME-1234_hotfix_fix-login-crash
-```
-
-# Update the changelog
-
-# 5️⃣ Merge PR into production after review
-# This deploys the fix to production once tagged
-
-# 6️⃣ Tag the release
-```
-git checkout production
-git pull
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-# 7️⃣ Merge hotfix back into dev to avoid losing the patch
-```
-git checkout main
-git pull
-git merge production
-git push
-```
+Take and restore-check a fresh backup before schema or data changes. Review migrations for compatibility with the running API. Sync the backend first, verify readiness, then sync the web release. If a migration fails, inspect the migration hook and schema version before retrying. Restore a previous image only when it works with the installed schema. Recover lost data from the verified backup into a separate database before cutover.

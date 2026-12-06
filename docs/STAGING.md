@@ -24,4 +24,4 @@ The existing GitOps applications deploy the web client at `https://staging.ironl
 - Then push the web repository's `staging` branch. Its tests/build run before image publication and the web overlay update. Wait for `ironlytic-web-staging` to be Synced/Healthy. Verify from a phone with two synthetic accounts: create a private exercise, complete two of three routine targets, inspect Statistics, then check that the second account cannot find the first account's exercise or session.
 - For failed migrations, inspect the Job and migration version before retrying. An image rollback does not rewind data. Use the rehearsed database recovery plan if schema compatibility requires it.
 
-This procedure uses branch pushes. The legacy backend production tag workflow references QME images and paths and requires a separate correction and verification before any production tagging.
+This procedure uses branch pushes. Production version tags and manual Argo CD syncs are covered in [the release guide](RELEASE.md).

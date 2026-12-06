@@ -64,3 +64,22 @@ jobs:
       # Step 6: Verify Build
       - name: Test Build
         run: go build -v ./...
+
+      - name: Rehearse a fresh production database and restore
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U workout_test -d postgres < scripts/bootstrap-production.sql
+          docker exec "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U workout_test -d postgres -c "ALTER ROLE ironlytic_production_owner PASSWORD 'ci-owner'; ALTER ROLE ironlytic_production_app PASSWORD 'ci-app';"
+          docker build -f Dockerfile.migrations -t ironlytic-migration-test .
+          for pass in 1 2; do
+            docker run --rm --network "container:$POSTGRES_CONTAINER" \
+              -e IRONLYTIC_MIGRATION_TARGET=production -e DB_RUNTIME_ROLE=ironlytic_production_app \
+              -e "DATABASE_URL=postgres://ironlytic_production_owner:ci-owner@localhost:5432/ironlytic_production?sslmode=disable" \
+              --entrypoint /usr/local/bin/migrate-and-grant ironlytic-migration-test
+          done
+          docker exec "$POSTGRES_CONTAINER" pg_dump -Fc -U workout_test ironlytic_production > "$RUNNER_TEMP/production-test.dump"
+          docker exec "$POSTGRES_CONTAINER" createdb -U workout_test -O ironlytic_production_owner release_restore_check
+          docker exec -i "$POSTGRES_CONTAINER" pg_restore --exit-on-error -U workout_test -d release_restore_check < "$RUNNER_TEMP/production-test.dump"
+          docker exec "$POSTGRES_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U workout_test -d release_restore_check \
+            -c "SELECT NOT dirty AND EXISTS (SELECT FROM exercise_catalog WHERE slug='hammer-curl') AND has_table_privilege('ironlytic_production_app','workouts','INSERT') FROM schema_migrations" | grep -qx t
