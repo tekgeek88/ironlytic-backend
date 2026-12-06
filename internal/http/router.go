@@ -23,7 +23,14 @@ type DBPinger interface {
 	Ping(ctx context.Context) error
 }
 
-func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *gin.Engine {
+type Router struct {
+	*gin.Engine
+	recovery *handlers.PasswordRecovery
+}
+
+func (r *Router) WaitForDeliveries() { r.recovery.WaitForDeliveries() }
+
+func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *Router {
 	if cfg.AppEnv == "production" {
 		gin.SetMode(gin.ReleaseMode)
 	}
@@ -65,6 +72,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *gin.Eng
 
 	authSvc := auth.NewService(userStore, sessionStore, sessionCfg)
 	authHandler := handlers.NewAuthHandler(authSvc, sessionCfg)
+	recovery := handlers.NewPasswordRecovery(userStore, cfg, logger)
 
 	// Public
 	router.GET("/healthz", healthHandler.Healthz)
@@ -81,6 +89,8 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *gin.Eng
 			authGroup.POST("/register", authHandler.Register)
 			authGroup.POST("/login", authHandler.Login)
 			authGroup.POST("/logout", authHandler.Logout)
+			authGroup.POST("/forgot-password", recovery.Forgot)
+			authGroup.POST("/reset-password", recovery.Reset)
 			authGroup.GET("/me", authHandler.Me)
 		}
 	}
@@ -90,5 +100,5 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *gin.Eng
 	account.Register(app, pg.Pool, sessionCfg)
 	workout.Register(app, pg.Pool)
 
-	return router
+	return &Router{Engine: router, recovery: recovery}
 }

@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gofrs/uuid/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/tekgeek88/ironlytic-backend/internal/domain"
@@ -64,7 +63,7 @@ func (s *Service) Register(ctx context.Context, in RegisterInput) (*AuthResult, 
 		return nil, err
 	}
 
-	return s.createSession(ctx, u.ID, in.UserAgent, in.IP)
+	return s.createSession(ctx, u, in.UserAgent, in.IP)
 }
 
 func (s *Service) Login(ctx context.Context, in LoginInput) (*AuthResult, error) {
@@ -80,9 +79,11 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (*AuthResult, error)
 		return nil, ErrInvalidCredentials
 	}
 
-	_ = s.users.TouchLastLogin(ctx, u.ID, time.Now())
-
-	return s.createSession(ctx, u.ID, in.UserAgent, in.IP)
+	res, err := s.createSession(ctx, u, in.UserAgent, in.IP)
+	if err == nil {
+		_ = s.users.TouchLastLogin(ctx, u.ID, time.Now())
+	}
+	return res, err
 }
 
 func (s *Service) Logout(ctx context.Context, rawToken string) error {
@@ -108,7 +109,7 @@ func (s *Service) Authenticate(ctx context.Context, rawToken string) (*domain.Us
 	return u, sess, nil
 }
 
-func (s *Service) createSession(ctx context.Context, userID uuid.UUID, userAgent, ip *string) (*AuthResult, error) {
+func (s *Service) createSession(ctx context.Context, user *domain.User, userAgent, ip *string) (*AuthResult, error) {
 	raw, err := GenerateSessionToken()
 	if err != nil {
 		return nil, err
@@ -117,12 +118,15 @@ func (s *Service) createSession(ctx context.Context, userID uuid.UUID, userAgent
 	expires := time.Now().Add(s.cfg.TTL)
 	hash := HashSessionToken(raw)
 
-	sess, err := s.sessions.Create(ctx, userID, hash, expires, userAgent, normalizeIP(ip))
+	sess, err := s.sessions.CreateForPassword(ctx, user.ID, user.PasswordHash, hash, expires, userAgent, normalizeIP(ip))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrInvalidCredentials
+	}
 	if err != nil {
 		return nil, err
 	}
 
-	u, err := s.users.GetByID(ctx, userID)
+	u, err := s.users.GetByID(ctx, user.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -19,6 +19,9 @@ type Config struct {
 	DBPassword string
 	DBSSLMode  string
 
+	ResendAPIKey           string
+	PasswordResetWebOrigin string
+
 	SessionCookieName  string
 	SessionTTLHours    int
 	CookieSecure       bool
@@ -50,11 +53,13 @@ func Load() Config {
 		DBPassword: os.Getenv("DB_PASSWORD"),
 		DBSSLMode:  getEnv("DB_SSLMODE", "disable"),
 
-		SessionCookieName:  getEnv("SESSION_COOKIE_NAME", cookieName),
-		SessionTTLHours:    getEnvInt("SESSION_TTL_HOURS", 720),
-		CookieSecure:       getEnvBool("COOKIE_SECURE", false),
-		CookieSameSite:     getEnv("COOKIE_SAMESITE", "Lax"),
-		CORSAllowedOrigins: getEnvList("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
+		ResendAPIKey:           os.Getenv("RESEND_API_KEY"),
+		PasswordResetWebOrigin: os.Getenv("PASSWORD_RESET_WEB_ORIGIN"),
+		SessionCookieName:      getEnv("SESSION_COOKIE_NAME", cookieName),
+		SessionTTLHours:        getEnvInt("SESSION_TTL_HOURS", 720),
+		CookieSecure:           getEnvBool("COOKIE_SECURE", false),
+		CookieSameSite:         getEnv("COOKIE_SAMESITE", "Lax"),
+		CORSAllowedOrigins:     getEnvList("CORS_ALLOWED_ORIGINS", []string{"http://localhost:5173"}),
 	}
 }
 

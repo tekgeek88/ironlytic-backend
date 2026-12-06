@@ -74,6 +74,7 @@ func main() {
 		return
 	}
 
+	router.WaitForDeliveries()
 	logger.Info("server stopped cleanly")
 }
 

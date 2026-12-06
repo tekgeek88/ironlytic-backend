@@ -35,20 +35,20 @@ Submit that JSON to `POST https://api.resend.com/templates` with a template-mana
 
 ## Send from the reset handler
 
-Send the following shape to `POST https://api.resend.com/emails` using a server-side Resend sending key. Replace the example sender with an address on the verified Ironlytic sending domain, the recipient with the account’s stored email, and the variables with the values generated for that request. The published template supplies the subject and both message bodies. [Send email](https://resend.com/docs/api-reference/emails/send-email)
+Send the following shape to `POST https://api.resend.com/emails` using a server-side Resend sending key. Use the verified Ironlytic sender, the account’s stored email, and the variable values generated for the request. The published template supplies the subject and both message bodies. [Send email](https://resend.com/docs/api-reference/emails/send-email)
 
 ```json
 {
-  "from": "Ironlytic <accounts@notify.example.com>",
+  "from": "Ironlytic <accounts@notify.ironlytic.com>",
   "to": ["lifter@example.com"],
   "template": {
     "id": "ironlytic-password-reset",
     "variables": {
-      "RESET_URL": "https://example.com/reset-password?token=preview-only",
+      "RESET_URL": "https://staging.ironlytic.com/reset-password#token=preview-only",
       "EXPIRY_MINUTES": 15
     }
   }
 }
 ```
 
-The app still needs a reset-request handler and a page for setting the new password. The proposed page is `/reset-password`. Construct its URL from the backend’s configured web origin for each environment (`https://staging.ironlytic.com` or `https://app.ironlytic.com`). Use the same expiry setting for the token and the email. Have the link open a form, and consume the token only when the new password is successfully saved. Keep click tracking off on the Ironlytic sending domain so reset links go directly to the app. [Password reset guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html) · [Resend tracking settings](https://resend.com/docs/dashboard/domains/tracking)
+Configure `RESEND_API_KEY` from the environment’s sending Secret and `PASSWORD_RESET_WEB_ORIGIN` as `https://staging.ironlytic.com` or `https://app.ironlytic.com`. The API sends from `Ironlytic <accounts@notify.ironlytic.com>`. The request endpoint is `POST /api/v1/auth/forgot-password` with an email address. Valid requests receive the same 202 response for known and unknown addresses. The email opens `/reset-password#token=…` and gives the issued token’s 15-minute lifetime. The user submits the token and new password to `POST /api/v1/auth/reset-password`. A successful reset consumes the link and revokes existing sessions in one transaction. Keep click tracking off on the Ironlytic sending domain so reset links go directly to the app. [Password reset guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html) · [Resend tracking settings](https://resend.com/docs/dashboard/domains/tracking)

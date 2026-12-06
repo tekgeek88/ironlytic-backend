@@ -33,10 +33,15 @@ func (s *SessionStore) scopedSession(ctx context.Context, setting, value, query 
 	return &session, nil
 }
 
-func (s *SessionStore) Create(ctx context.Context, userID uuid.UUID, tokenHash string, expiresAt time.Time, userAgent, ip *string) (*domain.Session, error) {
+func (s *SessionStore) CreateForPassword(ctx context.Context, userID uuid.UUID, passwordHash, tokenHash string, expiresAt time.Time, userAgent, ip *string) (*domain.Session, error) {
 	return s.scopedSession(ctx, "ironlytic.owner_id", userID.String(),
-		"INSERT INTO sessions (user_id,token_hash,expires_at,user_agent,ip_address) VALUES ($1,$2,$3,$4,$5) RETURNING "+sessionColumns,
-		userID, tokenHash, expiresAt, userAgent, ip)
+		// A reset locks the same user row before changing the credential and revoking
+		// sessions. A login that verified the old password cannot insert after it.
+		`WITH credential AS (
+            SELECT id FROM users WHERE id=$1 AND password_hash=$6 FOR UPDATE
+        ) INSERT INTO sessions(user_id,token_hash,expires_at,user_agent,ip_address)
+        SELECT id,$2,$3,$4,$5 FROM credential RETURNING `+sessionColumns,
+		userID, tokenHash, expiresAt, userAgent, ip, passwordHash)
 }
 
 func (s *SessionStore) GetActiveByTokenHash(ctx context.Context, tokenHash string) (*domain.Session, error) {

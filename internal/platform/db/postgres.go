@@ -55,12 +55,12 @@ func CheckRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
         AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
         AND NOT has_schema_privilege(current_schema(),'CREATE')
         AND NOT has_database_privilege(current_database(),'CREATE'),
-        (SELECT count(*)=13 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
+        (SELECT count(*)=14 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
               AND has_table_privilege(c.oid,'SELECT') AND NOT has_table_privilege(c.oid,'TRUNCATE')
               AND NOT has_table_privilege(c.oid,'TRIGGER'))
          FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
          WHERE n.nspname=current_schema() AND c.relkind='r' AND c.relname IN (
-             'users','sessions','workouts','workout_exercises','workout_sets','deleted_workout_sets',
+             'users','sessions','password_resets','workouts','workout_exercises','workout_sets','deleted_workout_sets',
              'exercise_categories','exercise_catalog','routines','routine_exercises','workout_targets','workout_target_completions','workout_set_timers'))
         FROM pg_roles r WHERE r.rolname=current_user`).Scan(&restricted, &protected)
 	if err != nil {
