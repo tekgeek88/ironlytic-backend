@@ -89,6 +89,7 @@ func TestPasswordRecovery(t *testing.T) {
 		ResendAPIKey: "fixture-reset-key", PasswordResetWebOrigin: "https://staging.ironlytic.com",
 	}
 	router := api.NewRouter(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
+	t.Cleanup(router.WaitForDeliveries)
 	request, register := workoutTestClient(t, router)
 	const email = "recover@example.test"
 	const otherEmail = "other-recovery@example.test"
@@ -226,6 +227,7 @@ func TestPasswordRecovery(t *testing.T) {
 	expectError(confirm(expired, newPassword), "invalid_reset_token")
 	request("GET", "/auth/me", "", other, http.StatusOK)
 	login(otherEmail, "fixture-password", http.StatusOK)
+	router.WaitForDeliveries()
 	select {
 	case <-transport.sent:
 		t.Fatal("unexpected duplicate reset email")
