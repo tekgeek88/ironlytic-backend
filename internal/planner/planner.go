@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tekgeek88/ironlytic-backend/internal/config"
+	"github.com/tekgeek88/ironlytic-backend/internal/domain"
+	"github.com/tekgeek88/ironlytic-backend/internal/http/middleware"
 )
 
 const exampleRequest = "I have 30 minutes, dumbbells, and a bench. Build me an upper-body workout."
@@ -82,7 +84,8 @@ func (s service) options(c *gin.Context) {
 		fail(c, 500, "Could not load planner equipment.")
 		return
 	}
-	c.JSON(200, gin.H{"equipment": gear, "focuses": focuses, "live": s.model.key != "", "example": s.examples, "exampleRequest": exampleRequest})
+	user := c.MustGet(middleware.CurrentUserKey).(*domain.User)
+	c.JSON(200, gin.H{"plannerUseHistory": user.PlannerUseHistory, "equipment": gear, "focuses": focuses, "live": s.model.key != "", "example": s.examples, "exampleRequest": exampleRequest})
 }
 func (s service) input(c *gin.Context) (request, bool) {
 	var in request

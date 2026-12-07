@@ -144,12 +144,13 @@ func publicUser(u *domain.User) gin.H {
 		return gin.H{}
 	}
 	return gin.H{
-		"id":           u.ID.String(),
-		"email":        u.Email,
-		"displayName":  u.DisplayName,
-		"createdAt":    u.CreatedAt,
-		"weightUnit":   u.WeightUnit,
-		"distanceUnit": u.DistanceUnit,
+		"id":                u.ID.String(),
+		"email":             u.Email,
+		"displayName":       u.DisplayName,
+		"createdAt":         u.CreatedAt,
+		"weightUnit":        u.WeightUnit,
+		"distanceUnit":      u.DistanceUnit,
+		"plannerUseHistory": u.PlannerUseHistory,
 	}
 }
 

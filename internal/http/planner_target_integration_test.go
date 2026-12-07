@@ -64,6 +64,38 @@ func TestPlannerTargetsUseOnlyComparableCompletedWorkingSets(t *testing.T) {
 			t.Fatalf("source %+v", s)
 		}
 	}
+	// The persistent account preference also applies to older clients that explicitly request history.
+	checkPreference := func(path string, enabled bool) {
+		t.Helper()
+		var result struct{ PlannerUseHistory *bool }
+		body := call("GET", path, "", owner, 200).Body.Bytes()
+		if path == "/auth/me" {
+			var wrapped struct{ User json.RawMessage }
+			if err := json.Unmarshal(body, &wrapped); err != nil {
+				t.Fatal(err)
+			}
+			body = wrapped.User
+		}
+		if err := json.Unmarshal(body, &result); err != nil || result.PlannerUseHistory == nil || *result.PlannerUseHistory != enabled {
+			t.Fatalf("unexpected preference for %s: %s", path, body)
+		}
+	}
+	checkPreference("/planner/options", true)
+	call("PUT", "/account/ai-preferences", "{}", owner, 400)
+	call("PUT", "/account/ai-preferences", `{"plannerUseHistory":false}`, owner, 200)
+	checkPreference("/auth/me", false)
+	checkPreference("/planner/options", false)
+	if decode(call("GET", enabled, "", owner, 200).Body.Bytes()) != nil {
+		t.Fatal("client overrode the disabled profile preference")
+	}
+	var otherPrefs struct{ PlannerUseHistory bool }
+	if err := json.Unmarshal(call("GET", "/planner/options", "", other, 200).Body.Bytes(), &otherPrefs); err != nil || !otherPrefs.PlannerUseHistory {
+		t.Fatal("changing history preferences affected another account")
+	}
+	call("PUT", "/account/ai-preferences", `{"plannerUseHistory":true}`, owner, 200)
+	if decode(call("GET", enabled, "", owner, 200).Body.Bytes()) == nil {
+		t.Fatal("re-enabled history preference did not restore the target")
+	}
 	if decode(call("GET", "/exercises/bench-press/planner-target?useHistory=true", "", owner, 200).Body.Bytes()) != nil {
 		t.Fatal("unrelated lift given a load")
 	}

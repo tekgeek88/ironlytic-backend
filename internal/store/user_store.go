@@ -17,13 +17,13 @@ type UserStore struct{ db *pgxpool.Pool }
 
 func NewUserStore(db *pgxpool.Pool) *UserStore { return &UserStore{db: db} }
 
-const userColumns = "id, email, password_hash, display_name, created_at, updated_at, last_login_at, weight_unit, distance_unit"
+const userColumns = "id, email, password_hash, display_name, created_at, updated_at, last_login_at, weight_unit, distance_unit, planner_use_history"
 
 func (s *UserStore) scopedUser(ctx context.Context, setting, value, query string, params ...any) (*domain.User, error) {
 	var user domain.User
 	err := db.WithScope(ctx, s.db, setting, value, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, query, params...).Scan(&user.ID, &user.Email, &user.PasswordHash, &user.DisplayName,
-			&user.CreatedAt, &user.UpdatedAt, &user.LastLoginAt, &user.WeightUnit, &user.DistanceUnit)
+			&user.CreatedAt, &user.UpdatedAt, &user.LastLoginAt, &user.WeightUnit, &user.DistanceUnit, &user.PlannerUseHistory)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound

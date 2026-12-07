@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tekgeek88/ironlytic-backend/internal/domain"
+	"github.com/tekgeek88/ironlytic-backend/internal/http/middleware"
 )
 
 // Draft sets have no explicit left/right assignment. Compare the same exercise,
 // tracking mode and side convention. Choose the most repeated exact working
 // result in the latest comparable finished session. Break ties by set order.
 func plannerTarget(c *gin.Context, r request) (any, error) {
-	if c.Query("useHistory") != "true" {
+	user := c.MustGet(middleware.CurrentUserKey).(*domain.User)
+	if !user.PlannerUseHistory || c.Query("useHistory") != "true" {
 		return gin.H{"suggestion": nil}, nil
 	}
 	const sql = `WITH previous AS (
