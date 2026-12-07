@@ -52,6 +52,31 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 		}
 		c.JSON(http.StatusOK, settings)
 	})
+	account.PUT("/ai-preferences", func(c *gin.Context) {
+		var input struct {
+			PlannerUseHistory *bool `json:"plannerUseHistory"`
+		}
+		if c.ShouldBindJSON(&input) != nil || input.PlannerUseHistory == nil {
+			fail(c, 400, "invalid_preference", "Choose whether to use workout history.")
+			return
+		}
+		user := c.MustGet(middleware.CurrentUserKey).(*domain.User)
+		ctx := c.Request.Context()
+		err := platformdb.WithScope(ctx, db, "ironlytic.owner_id", user.ID.String(), func(tx pgx.Tx) error {
+			var saved bool
+			return tx.QueryRow(ctx, `UPDATE users SET planner_use_history=$2, updated_at=now()
+				WHERE id=$1 RETURNING planner_use_history`, user.ID, *input.PlannerUseHistory).Scan(&saved)
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			fail(c, 401, "unauthorized", "Sign in to update your account.")
+			return
+		}
+		if err != nil {
+			serverError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, input)
+	})
 	account.POST("/import/preview", importBackup(db, true))
 	account.POST("/import", importBackup(db, false))
 	account.GET("/export", func(c *gin.Context) {
@@ -114,7 +139,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[string]any, error) {
 	var profile json.RawMessage
 	err := tx.QueryRow(ctx, `SELECT jsonb_build_object('id',id,'email',email,'displayName',display_name,
-		'createdAt',created_at,'weightUnit',weight_unit,'distanceUnit',distance_unit)
+		'createdAt',created_at,'weightUnit',weight_unit,'distanceUnit',distance_unit,'plannerUseHistory',planner_use_history)
 		FROM users WHERE id=$1`, user.ID).Scan(&profile)
 	if err != nil {
 		return nil, err
@@ -136,7 +161,7 @@ func trainingRows(ctx context.Context, tx pgx.Tx, owner string, workoutIDs []str
 	// These are fixed training tables. Credentials, session tokens and deletion receipts are never exported.
 	sections := []struct{ name, table, order string }{
 		{"categories", "exercise_categories", "name,id"},
-		{"exercises", "exercise_catalog", "name,slug"},
+		{"exercises", "(SELECT owner_id,slug,name,category_id,load_label,tracking_type,supports_side,measurement_hint,archived FROM exercise_catalog)", "name,slug"},
 		{"routines", "routines", "position,id"},
 		{"routineExercises", "routine_exercises", "routine_id,position"},
 		{"workouts", "(SELECT owner_id,id,title,started_at,local_day,time_zone,ended_at,routine_id FROM workouts)", "started_at,id"},

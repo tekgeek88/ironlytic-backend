@@ -14,7 +14,7 @@ const exerciseJSON = `jsonb_build_object(
     'slug',e.slug, 'name',e.name, 'category',c.name, 'categoryId',c.id, 'loadLabel',e.load_label,
     'scope',CASE WHEN e.owner_id IS NULL THEN 'shared' ELSE 'private' END,
     'trackingType',e.tracking_type, 'archived',e.archived, 'supportsSide',e.supports_side,
-    'measurementHint',e.measurement_hint)`
+    'measurementHint',e.measurement_hint,'movement',e.movement,'equipmentOptions',e.equipment_options)`
 
 const categoryJSON = `jsonb_build_object(
     'id',c.id, 'name',c.name, 'scope',CASE WHEN c.owner_id IS NULL THEN 'shared' ELSE 'private' END,
@@ -42,8 +42,20 @@ func catalog(c *gin.Context, r request) (any, error) {
             ) GROUP BY x.exercise_slug
         ) recent ON recent.exercise_slug=e.slug
         WHERE (e.owner_id IS NULL OR e.owner_id=$1) AND ($2 OR NOT e.archived)
+        AND equipment_matches(e.equipment_options,$3::text[])
+        AND ($4::text='' OR (e.slug<>$4 AND e.movement=(
+            SELECT src.movement FROM exercise_catalog src WHERE src.slug=$4 AND (src.owner_id IS NULL OR src.owner_id=$1))))
         ORDER BY c.name,e.name,e.slug`
-	return r.readMany(sql, r.owner, c.Query("includeArchived") == "true")
+	var available []string
+	if value, filtered := c.Request.URL.Query()["equipment"]; filtered {
+		available = []string{}
+		for _, item := range value {
+			if item != "" {
+				available = append(available, item)
+			}
+		}
+	}
+	return r.readMany(sql, r.owner, c.Query("includeArchived") == "true", available, c.Query("substituteFor"))
 }
 
 func listCategories(c *gin.Context, r request) (any, error) {

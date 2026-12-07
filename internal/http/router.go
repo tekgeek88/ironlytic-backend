@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tekgeek88/ironlytic-backend/internal/account"
 	"github.com/tekgeek88/ironlytic-backend/internal/auth"
+	"github.com/tekgeek88/ironlytic-backend/internal/planner"
 	"github.com/tekgeek88/ironlytic-backend/internal/platform/db"
 	"github.com/tekgeek88/ironlytic-backend/internal/store"
 	"github.com/tekgeek88/ironlytic-backend/internal/workout"
@@ -99,6 +100,7 @@ func NewRouter(cfg config.Config, logger *slog.Logger, pg *db.Postgres) *Router 
 	app.Use(middleware.RequireAuth())
 	account.Register(app, pg.Pool, sessionCfg)
 	workout.Register(app, pg.Pool)
+	planner.Register(app, pg.Pool, cfg)
 
 	return &Router{Engine: router, recovery: recovery}
 }

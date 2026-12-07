@@ -19,6 +19,8 @@ type Config struct {
 	DBPassword string
 	DBSSLMode  string
 
+	PlannerAPIKey          string
+	PlannerModel           string
 	ResendAPIKey           string
 	PasswordResetWebOrigin string
 
@@ -53,6 +55,8 @@ func Load() Config {
 		DBPassword: os.Getenv("DB_PASSWORD"),
 		DBSSLMode:  getEnv("DB_SSLMODE", "disable"),
 
+		PlannerAPIKey:          os.Getenv("IRONLYTIC_PLANNER_API_KEY"),
+		PlannerModel:           getEnv("IRONLYTIC_PLANNER_MODEL", "gpt-4.1-mini"),
 		ResendAPIKey:           os.Getenv("RESEND_API_KEY"),
 		PasswordResetWebOrigin: os.Getenv("PASSWORD_RESET_WEB_ORIGIN"),
 		SessionCookieName:      getEnv("SESSION_COOKIE_NAME", cookieName),

@@ -4,7 +4,7 @@
 BEGIN;
 GRANT USAGE ON SCHEMA :"schema" TO :"runtime";
 GRANT SELECT, INSERT, DELETE ON :"schema".users TO :"runtime";
-GRANT UPDATE (password_hash, last_login_at, weight_unit, distance_unit, updated_at) ON :"schema".users TO :"runtime";
+GRANT UPDATE (password_hash, last_login_at, weight_unit, distance_unit, planner_use_history, updated_at) ON :"schema".users TO :"runtime";
 GRANT SELECT, INSERT ON :"schema".password_resets TO :"runtime";
 GRANT UPDATE (token_hash, issued_at, expires_at, consumed_at, window_started_at, request_count)
     ON :"schema".password_resets TO :"runtime";
