@@ -2,15 +2,24 @@ package http_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofrs/uuid/v5"
+	"github.com/jackc/pgx/v5"
+	"github.com/tekgeek88/ironlytic-backend/internal/auth"
+	"github.com/tekgeek88/ironlytic-backend/internal/platform/db"
+	"github.com/tekgeek88/ironlytic-backend/internal/store"
 )
 
 func TestAccountPreferencesExportAndDeletion(t *testing.T) {
-	request, register := newWorkoutTestAPI(t)
+	pool := newIsolatedRuntimeDB(t)
+	request, register := workoutTestClient(t, newWorkoutTestRouter(pool))
+	ctx := t.Context()
+	users := store.NewUserStore(pool)
 	owner, other := register("profile-owner@example.test"), register("profile-other@example.test")
 	secondSession := request("POST", "/auth/login", `{"email":"profile-owner@example.test","password":"fixture-password"}`, nil, 200).Result().Cookies()[0]
 	request("GET", "/account/export", "", nil, 401)
@@ -75,9 +84,14 @@ func TestAccountPreferencesExportAndDeletion(t *testing.T) {
 		}
 	}
 	request("DELETE", "/account", `{"password":"fixture-password"}`, owner, 400)
-	request("DELETE", "/account", `{"confirmation":"DELETE","password":"wrong"}`, owner, 403)
+	request("DELETE", "/account", `{"confirmation":"DELETE","password":"fixture-password"}`, owner, 409)
+	request("DELETE", "/account", `{"confirmation":"SOFT_DELETE","password":"wrong"}`, owner, 403)
+	before, err := users.GetByEmail(ctx, "profile-owner@example.test")
+	if err != nil {
+		t.Fatal(err)
+	}
 	request("GET", w, "", secondSession, 200)
-	response := request("DELETE", "/account", `{"confirmation":"DELETE","password":"fixture-password"}`, owner, 204)
+	response := request("DELETE", "/account", `{"confirmation":"SOFT_DELETE","password":"fixture-password"}`, owner, 204)
 	cookies := response.Result().Cookies()
 	if len(cookies) == 0 || cookies[0].MaxAge >= 0 {
 		t.Fatal("deleted session cookie still active")
@@ -86,9 +100,116 @@ func TestAccountPreferencesExportAndDeletion(t *testing.T) {
 	request("GET", w, "", owner, 401)
 	request("GET", w, "", other, 200)
 	request("GET", "/exercises/hammer-curl", "", other, 200)
-	reborn := register("profile-owner@example.test")
+	// The deleted account and its data still belong to the original UUID.
+	// Check again after the email has been reused.
+	reborn := register("PROFILE-OWNER@example.test")
+	after, err := users.GetByEmail(ctx, before.Email)
+	if err != nil || after.ID == before.ID || after.WeightUnit != "lb" || after.DistanceUnit != "mi" {
+		t.Fatal("re-registration did not create an independent account with default preferences")
+	}
+	err = db.WithScope(ctx, pool, "ironlytic.owner_id", before.ID.String(), func(tx pgx.Tx) error {
+		var retained bool
+		err := tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT FROM users WHERE id=$1 AND deleted_at IS NOT NULL AND password_hash='')
+			AND (SELECT count(*) FROM workouts WHERE owner_id=$1)=2
+			AND (SELECT count(*) FROM workout_sets WHERE owner_id=$1)=2
+			AND EXISTS (SELECT FROM workout_target_completions WHERE owner_id=$1)
+			AND EXISTS (SELECT FROM routines WHERE owner_id=$1)
+			AND EXISTS (SELECT FROM exercise_catalog WHERE owner_id=$1)
+			AND EXISTS (SELECT FROM exercise_categories WHERE owner_id=$1)
+			AND NOT EXISTS (SELECT FROM sessions WHERE user_id=$1 AND revoked_at IS NULL)`, before.ID).Scan(&retained)
+		if err != nil {
+			return err
+		}
+		if !retained {
+			return errors.New("account closure lost training data or left credentials active")
+		}
+		tag, err := tx.Exec(ctx, "UPDATE users SET deleted_at=NULL WHERE id=$1", before.ID)
+		if err == nil && tag.RowsAffected() != 0 {
+			return errors.New("runtime role reopened a closed account")
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request("GET", "/auth/me", "", secondSession, 401)
+	request("GET", w, "", reborn, 404)
+	request("POST", "/auth/register", `{"email":"profile-owner@example.test","password":"fixture-password"}`, nil, 409)
 	if s := request("GET", "/workouts", "", reborn, 200).Body.String(); strings.TrimSpace(s) != "[]" {
 		t.Fatalf("re-registered account inherited workouts")
 	}
 	request("GET", "/exercises/"+exercise.Slug, "", reborn, 404)
+}
+
+func TestSoftDeleteInvalidatesRecoveryAndPendingLogin(t *testing.T) {
+	pool := newIsolatedRuntimeDB(t)
+	request, register := workoutTestClient(t, newWorkoutTestRouter(pool))
+	ctx := t.Context()
+	users := store.NewUserStore(pool)
+	const email = "closed@example.test"
+	const oldLogin = `{"email":"closed@example.test","password":"fixture-password"}`
+	const newLogin = `{"email":"Closed@example.test","password":"replacement-password"}`
+	const confirmation = `{"confirmation":"SOFT_DELETE","password":"fixture-password"}`
+	oldSession := register(email)
+	before, err := users.GetByEmail(ctx, email)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldDigest := auth.HashSessionToken("old-reset")
+	if _, err = users.IssueReset(ctx, email, oldDigest, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	request("DELETE", "/account", confirmation, oldSession, 204)
+	request("POST", "/auth/login", oldLogin, nil, 401)
+	missing := func(operation string, err error) {
+		t.Helper()
+		if !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("%s should reject a closed account, got %v", operation, err)
+		}
+	}
+	_, err = users.GetByEmail(ctx, email)
+	missing("email lookup", err)
+	_, err = users.GetByID(ctx, before.ID)
+	missing("session lookup", err)
+	_, err = users.IssueReset(ctx, email, auth.HashSessionToken("closed"), time.Minute)
+	missing("reset issuance", err)
+	_, err = users.ResetOwner(ctx, oldDigest)
+	missing("reset lookup", err)
+
+	request("POST", "/auth/register", newLogin, nil, 201)
+	// These requests could have read the old credentials just before deletion.
+	_, err = store.NewSessionStore(pool).CreateForPassword(ctx, before.ID, before.PasswordHash,
+		auth.HashSessionToken("late-login"), time.Now().Add(time.Hour), nil, nil)
+	missing("in-flight login", err)
+	missing("in-flight reset", users.RedeemReset(ctx, before.ID, oldDigest, "invalid"))
+	request("POST", "/auth/login", oldLogin, nil, 401)
+	request("POST", "/auth/login", newLogin, nil, 200)
+	request("GET", "/auth/me", "", oldSession, 401)
+
+	current, err := users.GetByEmail(ctx, email)
+	if err != nil || current.ID == before.ID {
+		t.Fatal("email lookup did not resolve the new account")
+	}
+	digest := auth.HashSessionToken("new-reset")
+	if _, err = users.IssueReset(ctx, email, digest, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := users.ResetOwner(ctx, digest); err != nil || id != current.ID {
+		t.Fatal("reset link did not resolve the new account")
+	}
+	// Even a client without an explicit deleted_at filter must see one identity.
+	err = db.WithScope(ctx, pool, "ironlytic.login_email", email, func(tx pgx.Tx) error {
+		var count int
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM users").Scan(&count); err != nil {
+			return err
+		}
+		if count != 1 {
+			return fmt.Errorf("email lookup exposed %d identities", count)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }

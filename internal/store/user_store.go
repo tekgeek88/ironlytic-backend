@@ -46,16 +46,16 @@ func (s *UserStore) Create(ctx context.Context, email, passwordHash string, disp
 
 func (s *UserStore) GetByEmail(ctx context.Context, email string) (*domain.User, error) {
 	email = strings.ToLower(email)
-	return s.scopedUser(ctx, "ironlytic.login_email", email, "SELECT "+userColumns+" FROM users WHERE lower(email)=$1", email)
+	return s.scopedUser(ctx, "ironlytic.login_email", email, "SELECT "+userColumns+" FROM users WHERE lower(email)=$1 AND deleted_at IS NULL", email)
 }
 
 func (s *UserStore) GetByID(ctx context.Context, id uuid.UUID) (*domain.User, error) {
-	return s.scopedUser(ctx, "ironlytic.owner_id", id.String(), "SELECT "+userColumns+" FROM users WHERE id=$1", id)
+	return s.scopedUser(ctx, "ironlytic.owner_id", id.String(), "SELECT "+userColumns+" FROM users WHERE id=$1 AND deleted_at IS NULL", id)
 }
 
 func (s *UserStore) TouchLastLogin(ctx context.Context, id uuid.UUID, at time.Time) error {
 	return db.WithScope(ctx, s.db, "ironlytic.owner_id", id.String(), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, "UPDATE users SET last_login_at=$2, updated_at=now() WHERE id=$1", id, at)
+		_, err := tx.Exec(ctx, "UPDATE users SET last_login_at=$2, updated_at=now() WHERE id=$1 AND deleted_at IS NULL", id, at)
 		return err
 	})
 }
