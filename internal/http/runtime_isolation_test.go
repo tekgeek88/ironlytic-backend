@@ -93,6 +93,7 @@ func TestRuntimeDatabaseEnforcesIsolation(t *testing.T) {
 		{"23503", "INSERT INTO exercise_catalog(owner_id,slug,name,category_id,load_label) VALUES($1,'bad','bad',$2,'lb')", []any{a, b.String()}},
 		{"42501", "UPDATE sessions SET user_id=$1", []any{b}},
 		{"42501", "TRUNCATE workouts CASCADE", nil},
+		{"42501", "DELETE FROM users WHERE id=$1", []any{a}},
 	} {
 		err := db.WithScope(ctx, pool, "ironlytic.owner_id", a.String(), func(tx pgx.Tx) error { _, err := tx.Exec(ctx, tc.sql, tc.args...); return err })
 		var pgErr *pgconn.PgError
