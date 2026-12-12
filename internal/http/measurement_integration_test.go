@@ -11,6 +11,7 @@ import (
 
 func testWorkoutMeasurements(t *testing.T, request func(string, string, string, *http.Cookie, int) *httptest.ResponseRecorder, owner *http.Cookie) {
 	type point struct {
+		SetID       *string
 		WeightLb    *float64
 		Reps        *int
 		DurationSec *int
@@ -32,7 +33,8 @@ func testWorkoutMeasurements(t *testing.T, request func(string, string, string, 
 		request("PUT", path, "{}", owner, 200)
 		return path + "/sets/"
 	}
-	reps := add("push-up") + uuid.Must(uuid.NewV4()).String()
+	repID := uuid.Must(uuid.NewV4()).String()
+	reps := add("push-up") + repID
 	request("PUT", reps, `{"kind":"normal","weightLb":20,"reps":8}`, owner, 400)
 	request("PUT", reps, `{"kind":"normal","reps":8,"side":"left"}`, owner, 400)
 	request("PUT", reps, `{"kind":"normal","reps":8}`, owner, 200)
@@ -55,7 +57,7 @@ func testWorkoutMeasurements(t *testing.T, request func(string, string, string, 
 	request("PUT", workout+"/finish", "{}", owner, 200)
 
 	repsPoints := remembered("push-up")
-	if len(repsPoints) != 1 || repsPoints[0].WeightLb != nil || repsPoints[0].Reps == nil || *repsPoints[0].Reps != 8 {
+	if len(repsPoints) != 1 || repsPoints[0].SetID == nil || *repsPoints[0].SetID != repID || repsPoints[0].WeightLb != nil || repsPoints[0].Reps == nil || *repsPoints[0].Reps != 8 {
 		t.Fatalf("reps-only points: %+v", repsPoints)
 	}
 	holdPoints := remembered("side-plank")
@@ -63,7 +65,7 @@ func testWorkoutMeasurements(t *testing.T, request func(string, string, string, 
 		t.Fatalf("hold points: %+v", holdPoints)
 	}
 	cardio := remembered("rowing-machine")
-	if len(cardio) != 1 || cardio[0].DurationSec == nil || *cardio[0].DurationSec != 245 || cardio[0].DistanceM != nil {
+	if len(cardio) != 1 || cardio[0].SetID != nil || cardio[0].DurationSec == nil || *cardio[0].DurationSec != 245 || cardio[0].DistanceM != nil {
 		t.Fatalf("intervals with partially known distance: %+v", cardio)
 	}
 	update := `{"kind":"normal","durationSec":125,"distanceM":480,"revision":1}`
@@ -76,7 +78,7 @@ func testWorkoutMeasurements(t *testing.T, request func(string, string, string, 
 	request("DELETE", interval+"?revision=1", "", owner, 200)
 	request("PUT", interval, valid, owner, 409)
 	cardio = remembered("rowing-machine")
-	if len(cardio) != 1 || cardio[0].DurationSec == nil || *cardio[0].DurationSec != 125 || cardio[0].DistanceM == nil || *cardio[0].DistanceM != 480 {
+	if len(cardio) != 1 || cardio[0].SetID != nil || cardio[0].DurationSec == nil || *cardio[0].DurationSec != 125 || cardio[0].DistanceM == nil || *cardio[0].DistanceM != 480 {
 		t.Fatalf("deleted interval: %+v", cardio)
 	}
 }

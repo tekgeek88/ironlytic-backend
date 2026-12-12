@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/gofrs/uuid/v5"
@@ -108,6 +109,18 @@ func TestPreviousSetsByTarget(t *testing.T) {
 	if len(got.ByTargetID) != 2 || got.ByTargetID[plank[1]] != (measured{DurationSec: 29, Side: "right"}) ||
 		got.ByTargetID[plank[2]] != (measured{DurationSec: 22, Side: "left"}) {
 		t.Fatalf("expected matching performed sides, preserving skipped slots: %+v", got)
+	}
+	var batch map[string]comparison
+	decode(request("GET", current+"/previous-sets", "", owner, 200), &batch)
+	if len(batch) != 2 || !reflect.DeepEqual(batch["side-plank"], got) || !reflect.DeepEqual(batch["hammer-curl"], previous(current, "hammer-curl")) {
+		t.Fatalf("batch should match separate queries: %+v", batch)
+	}
+	request("GET", current+"/previous-sets", "", other, 404)
+	request("GET", current+"/previous-sets", "", nil, 401)
+	var empty map[string]comparison
+	decode(request("GET", adhoc+"/previous-sets", "", owner, 200), &empty)
+	if empty == nil || len(empty) != 0 {
+		t.Fatalf("unexpected ad hoc comparisons: %+v", empty)
 	}
 	request("GET", current+"/exercises/hammer-curl/previous-sets", "", other, 404)
 	request("GET", current+"/exercises/hammer-curl/previous-sets", "", nil, 401)
