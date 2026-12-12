@@ -35,10 +35,10 @@ func (s *SessionStore) scopedSession(ctx context.Context, setting, value, query 
 
 func (s *SessionStore) CreateForPassword(ctx context.Context, userID uuid.UUID, passwordHash, tokenHash string, expiresAt time.Time, userAgent, ip *string) (*domain.Session, error) {
 	return s.scopedSession(ctx, "ironlytic.owner_id", userID.String(),
-		// A reset locks the same user row before changing the credential and revoking
+		// A reset or account closure locks the same user row before changing the credential and revoking
 		// sessions. A login that verified the old password cannot insert after it.
 		`WITH credential AS (
-            SELECT id FROM users WHERE id=$1 AND password_hash=$6 FOR UPDATE
+            SELECT id FROM users WHERE id=$1 AND password_hash=$6 AND deleted_at IS NULL FOR UPDATE
         ) INSERT INTO sessions(user_id,token_hash,expires_at,user_agent,ip_address)
         SELECT id,$2,$3,$4,$5 FROM credential RETURNING `+sessionColumns,
 		userID, tokenHash, expiresAt, userAgent, ip, passwordHash)

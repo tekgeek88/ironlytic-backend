@@ -3,8 +3,9 @@
 -- adding sensitive bookkeeping or other tables does not implicitly expose them.
 BEGIN;
 GRANT USAGE ON SCHEMA :"schema" TO :"runtime";
-GRANT SELECT, INSERT, DELETE ON :"schema".users TO :"runtime";
-GRANT UPDATE (password_hash, last_login_at, weight_unit, distance_unit, planner_use_history, updated_at) ON :"schema".users TO :"runtime";
+REVOKE DELETE ON :"schema".users FROM :"runtime";
+GRANT SELECT, INSERT ON :"schema".users TO :"runtime";
+GRANT UPDATE (password_hash, last_login_at, weight_unit, distance_unit, planner_use_history, deleted_at, updated_at) ON :"schema".users TO :"runtime";
 GRANT SELECT, INSERT ON :"schema".password_resets TO :"runtime";
 GRANT UPDATE (token_hash, issued_at, expires_at, consumed_at, window_started_at, request_count)
     ON :"schema".password_resets TO :"runtime";

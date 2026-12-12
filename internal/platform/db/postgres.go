@@ -55,7 +55,9 @@ func CheckRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
         AND NOT EXISTS (SELECT FROM pg_auth_members WHERE member=r.oid)
         AND NOT has_schema_privilege(current_schema(),'CREATE')
         AND NOT has_database_privilege(current_database(),'CREATE'),
-        (SELECT count(*)=14 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
+        NOT has_table_privilege('users','DELETE')
+        AND has_column_privilege('users','deleted_at','UPDATE')
+        AND (SELECT count(*)=14 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
               AND has_table_privilege(c.oid,'SELECT') AND NOT has_table_privilege(c.oid,'TRUNCATE')
               AND NOT has_table_privilege(c.oid,'TRIGGER'))
          FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace

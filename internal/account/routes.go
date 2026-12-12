@@ -38,7 +38,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 		var tag pgconn.CommandTag
 		err := platformdb.WithScope(ctx, db, "ironlytic.owner_id", user.ID.String(), func(tx pgx.Tx) error {
 			var err error
-			tag, err = tx.Exec(ctx, `UPDATE users SET weight_unit=$2, distance_unit=$3, updated_at=now() WHERE id=$1`,
+			tag, err = tx.Exec(ctx, `UPDATE users SET weight_unit=$2, distance_unit=$3, updated_at=now() WHERE id=$1 AND deleted_at IS NULL`,
 				user.ID, settings.WeightUnit, settings.DistanceUnit)
 			return err
 		})
@@ -65,7 +65,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 		err := platformdb.WithScope(ctx, db, "ironlytic.owner_id", user.ID.String(), func(tx pgx.Tx) error {
 			var saved bool
 			return tx.QueryRow(ctx, `UPDATE users SET planner_use_history=$2, updated_at=now()
-				WHERE id=$1 RETURNING planner_use_history`, user.ID, *input.PlannerUseHistory).Scan(&saved)
+				WHERE id=$1 AND deleted_at IS NULL RETURNING planner_use_history`, user.ID, *input.PlannerUseHistory).Scan(&saved)
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			fail(c, 401, "unauthorized", "Sign in to update your account.")
@@ -101,7 +101,16 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 	})
 	account.DELETE("", func(c *gin.Context) {
 		var input struct{ Password, Confirmation string }
-		if c.ShouldBindJSON(&input) != nil || input.Confirmation != "DELETE" || input.Password == "" {
+		if c.ShouldBindJSON(&input) != nil || input.Password == "" {
+			fail(c, 400, "confirmation_required", "Confirm deletion and enter your current password.")
+			return
+		}
+		// A cached client promising permanent erasure must show the new terms first.
+		if input.Confirmation == "DELETE" {
+			fail(c, 409, "refresh_required", "Refresh Ironlytic to review how account deletion works.")
+			return
+		}
+		if input.Confirmation != "SOFT_DELETE" {
 			fail(c, 400, "confirmation_required", "Confirm deletion and enter your current password.")
 			return
 		}
@@ -115,12 +124,24 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cookie auth.SessionConfi
 			fail(c, 403, "incorrect_password", "Your password did not match.")
 			return
 		}
-		// Cascades remove workout rows, private definitions, routines and all sessions atomically.
+		// Lock the same user row as login and password recovery before invalidating
+		// credentials. No old session or reset can be issued after this commits.
 		ctx := c.Request.Context()
 		var tag pgconn.CommandTag
 		err = platformdb.WithScope(ctx, db, "ironlytic.owner_id", user.ID.String(), func(tx pgx.Tx) error {
 			var err error
-			tag, err = tx.Exec(ctx, "DELETE FROM users WHERE id=$1 AND password_hash=$2", user.ID, user.PasswordHash)
+			tag, err = tx.Exec(ctx, `UPDATE users
+				SET deleted_at=now(), updated_at=now(), password_hash=''
+				WHERE id=$1 AND password_hash=$2 AND deleted_at IS NULL`, user.ID, user.PasswordHash)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			if _, err = tx.Exec(ctx, `UPDATE password_resets SET consumed_at=now()
+				WHERE user_id=$1 AND consumed_at IS NULL`, user.ID); err != nil {
+				return err
+			}
+			_, err = tx.Exec(ctx, `UPDATE sessions SET revoked_at=now(), updated_at=now()
+				WHERE user_id=$1 AND revoked_at IS NULL`, user.ID)
 			return err
 		})
 		if err != nil {
@@ -140,7 +161,7 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 	var profile json.RawMessage
 	err := tx.QueryRow(ctx, `SELECT jsonb_build_object('id',id,'email',email,'displayName',display_name,
 		'createdAt',created_at,'weightUnit',weight_unit,'distanceUnit',distance_unit,'plannerUseHistory',planner_use_history)
-		FROM users WHERE id=$1`, user.ID).Scan(&profile)
+		FROM users WHERE id=$1 AND deleted_at IS NULL`, user.ID).Scan(&profile)
 	if err != nil {
 		return nil, err
 	}
