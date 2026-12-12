@@ -6,19 +6,14 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// previousSets compares the current prescription to actual sets from one
-// finished session. Keep uncompleted targets in the order so a skipped set
-// cannot shift a later result into the wrong slot.
-func previousSets(_ *gin.Context, r request) (any, error) {
-	const sql = `WITH current_exercise AS (
-		SELECT w.started_at FROM workouts w
-		JOIN workout_exercises x ON (x.owner_id,x.workout_id)=(w.owner_id,w.id)
-		WHERE w.owner_id=$1 AND w.id=$2 AND x.exercise_slug=$3
-	), previous AS (
-		SELECT w.id,w.local_day FROM workouts w CROSS JOIN current_exercise cur
+// Match each planned slot with its most recent prior session for this lift.
+// The scalar subquery is correlated with the authenticated workout (cur) and
+// exercise (x). Number skipped slots too so later results cannot move up.
+const comparisonSQL = `(WITH previous AS (
+		SELECT w.id,w.local_day FROM workouts w
 		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at
 			AND EXISTS (SELECT 1 FROM workout_sets s
-				WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(w.owner_id,w.id,$3))
+				WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(w.owner_id,w.id,x.exercise_slug))
 		ORDER BY w.started_at DESC,w.id DESC LIMIT 1
 	), slots AS (
 		SELECT t.workout_id,t.id AS target_id,d.set_id,
@@ -26,12 +21,12 @@ func previousSets(_ *gin.Context, r request) (any, error) {
 			0 AS extra,t.position
 		FROM workout_targets t LEFT JOIN workout_target_completions d
 			ON (d.owner_id,d.workout_id,d.exercise_slug,d.target_id)=(t.owner_id,t.workout_id,t.exercise_slug,t.id)
-		WHERE t.owner_id=$1 AND t.exercise_slug=$3 AND (t.workout_id=$2 OR t.workout_id=(SELECT id FROM previous))
+		WHERE t.owner_id=$1 AND t.exercise_slug=x.exercise_slug AND (t.workout_id=$2 OR t.workout_id=(SELECT id FROM previous))
 		UNION ALL
 		-- Ad hoc sets follow any prescribed slots, just as in workout detail.
 		SELECT s.workout_id,NULL,s.id,s.kind,s.side,1,s.position
 		FROM workout_sets s JOIN previous p ON p.id=s.workout_id
-		WHERE s.owner_id=$1 AND s.exercise_slug=$3 AND NOT EXISTS (
+		WHERE s.owner_id=$1 AND s.exercise_slug=x.exercise_slug AND NOT EXISTS (
 			SELECT 1 FROM workout_target_completions d
 			WHERE (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=(s.owner_id,s.workout_id,s.exercise_slug,s.id))
 	), numbered AS (
@@ -43,10 +38,30 @@ func previousSets(_ *gin.Context, r request) (any, error) {
 			'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side)))
 		FROM numbered cur JOIN numbered prior ON prior.workout_id=p.id
 			AND prior.kind=cur.kind AND prior.side IS NOT DISTINCT FROM cur.side AND prior.ordinal=cur.ordinal
-		JOIN workout_sets s ON (s.owner_id,s.workout_id,s.exercise_slug,s.id)=($1,prior.workout_id,$3,prior.set_id)
+		JOIN workout_sets s ON (s.owner_id,s.workout_id,s.exercise_slug,s.id)=($1,prior.workout_id,x.exercise_slug,prior.set_id)
 		WHERE cur.workout_id=$2 AND s.kind=cur.kind AND s.side IS NOT DISTINCT FROM cur.side
-	),'{}'::jsonb)) FROM current_exercise LEFT JOIN previous p ON true`
+	),'{}'::jsonb)) FROM (SELECT 1) anchor LEFT JOIN previous p ON true)`
+
+func previousSets(_ *gin.Context, r request) (any, error) {
+	const sql = "SELECT " + comparisonSQL + `
+		FROM workouts cur JOIN workout_exercises x ON (x.owner_id,x.workout_id)=(cur.owner_id,cur.id)
+		WHERE cur.owner_id=$1 AND cur.id=$2 AND x.exercise_slug=$3`
 	var data json.RawMessage
 	err := r.tx.QueryRow(r.ctx, sql, r.owner, r.id, r.slug).Scan(&data)
+	return data, err
+}
+
+// Keep history separate from workout detail. A set refresh need not repeat
+// the history query, and temporary history failures must never block logging.
+func workoutPreviousSets(_ *gin.Context, r request) (any, error) {
+	const sql = `SELECT COALESCE((
+		SELECT jsonb_object_agg(x.exercise_slug, ` + comparisonSQL + `)
+		FROM workout_exercises x
+		WHERE (x.owner_id,x.workout_id)=(cur.owner_id,cur.id)
+			AND EXISTS (SELECT 1 FROM workout_targets t
+				WHERE (t.owner_id,t.workout_id,t.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug))
+	), '{}'::jsonb) FROM workouts cur WHERE cur.owner_id=$1 AND cur.id=$2`
+	var data json.RawMessage
+	err := r.tx.QueryRow(r.ctx, sql, r.owner, r.id).Scan(&data)
 	return data, err
 }

@@ -51,7 +51,7 @@ func history(_ *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	points, err := r.readMany(`WITH working AS (
-            SELECT w.id,w.title,w.local_day,w.started_at,s.weight_lb,s.reps,s.side,
+            SELECT w.id,w.title,w.local_day,w.started_at,CASE WHEN e.tracking_type<>'cardio' THEN s.id END AS set_id,s.weight_lb,s.reps,s.side,
                 CASE WHEN e.tracking_type='cardio' THEN sum(s.duration_sec) OVER session ELSE s.duration_sec END AS seconds,
                 CASE WHEN e.tracking_type='cardio' AND count(s.distance_m) OVER session = count(*) OVER session
                      THEN sum(s.distance_m) OVER session END AS meters,
@@ -62,7 +62,7 @@ func history(_ *gin.Context, r request) (any, error) {
             WHERE w.owner_id=$1 AND s.exercise_slug=$2 AND w.ended_at IS NOT NULL AND s.kind='normal'
             WINDOW session AS (PARTITION BY w.id)
         )
-        SELECT jsonb_build_object('workoutId',id,'title',title,'day',local_day,'weightLb',weight_lb,'reps',reps,
+        SELECT jsonb_build_object('workoutId',id,'setId',set_id,'title',title,'day',local_day,'weightLb',weight_lb,'reps',reps,
             'durationSec',seconds,'distanceM',meters,'side',side)
         FROM working WHERE rank=1 ORDER BY started_at,id,weight_lb DESC`, r.owner, r.slug)
 	return gin.H{"exercise": exercise, "points": points}, err
