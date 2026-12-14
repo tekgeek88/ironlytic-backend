@@ -10,7 +10,8 @@ import (
 
 // Draft sets have no explicit left/right assignment. Compare the same exercise,
 // tracking mode and side convention. Choose the most repeated exact working
-// result in the latest comparable finished session. Break ties by set order.
+// result for older clients. The routine editor uses lastSets instead, so a
+// different rep count never hides a working set or changes the routine.
 func plannerTarget(c *gin.Context, r request) (any, error) {
 	user := c.MustGet(middleware.CurrentUserKey).(*domain.User)
 	if !user.PlannerUseHistory || c.Query("useHistory") != "true" {
@@ -41,6 +42,7 @@ func plannerTarget(c *gin.Context, r request) (any, error) {
  SELECT jsonb_build_object('suggestion',(SELECT jsonb_build_object(
     'day',p.local_day,'workoutId',p.id,'reps',g.reps,'weightLb',g.weight_lb,
     'sets',(SELECT count(*) FROM evidence),
+    'lastSets',(SELECT jsonb_agg(jsonb_build_object('id',id,'number',ordinal,'reps',reps,'weightLb',weight_lb) ORDER BY position) FROM comparable),
     'sources',(SELECT jsonb_agg(jsonb_build_object('id',id,'number',ordinal,'reps',reps,'weightLb',weight_lb) ORDER BY position) FROM evidence))
     FROM previous p CROSS JOIN common g))`
 	var result json.RawMessage
