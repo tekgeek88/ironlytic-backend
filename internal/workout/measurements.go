@@ -70,10 +70,22 @@ func ValidEffort(effort *string) bool {
 
 // ValidBackupSet checks exported measurements against the same rules as the workout editor.
 func ValidBackupSet(data []byte, tracking string, supportsSide, actual bool) bool {
+	return validBackupTarget(data, tracking, supportsSide, actual, false)
+}
+
+// Only a session snapshot can contain a reviewed target.
+func ValidBackupWorkoutTarget(data []byte, tracking string, supportsSide bool) bool {
+	return validBackupTarget(data, tracking, supportsSide, false, true)
+}
+
+func validBackupTarget(data []byte, tracking string, supportsSide, actual, session bool) bool {
 	var t routineTarget
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&t) != nil || (t.Kind != "normal" && t.Kind != "warmup") {
+		return false
+	}
+	if t.Reviewed && (!session || t.Kind != "normal" || tracking != "weight_reps" || t.WeightLb == nil) {
 		return false
 	}
 	return (t.RestSec == nil || (*t.RestSec >= 0 && *t.RestSec <= 3600)) && t.validFor(tracking, supportsSide, actual)

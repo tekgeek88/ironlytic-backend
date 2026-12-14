@@ -109,6 +109,8 @@ const exerciseMergePreviewSQL = `
 		encode(sha256(convert_to(jsonb_build_array(src,dst,
 			(SELECT jsonb_agg(p ORDER BY exercise_slug) FROM exercise_preferences p
 			 WHERE p.owner_id=$1 AND p.exercise_slug IN ($2,$3)),
+			(SELECT jsonb_agg(ch ORDER BY exercise_slug) FROM training_exercise_choices ch
+			 WHERE ch.owner_id=$1 AND ch.exercise_slug IN ($2,$3)),
 			(SELECT jsonb_agg(wx ORDER BY workout_id,exercise_slug) FROM wx),
 			(SELECT jsonb_agg(rx ORDER BY routine_id,exercise_slug) FROM rx),
 			(SELECT jsonb_agg(sets ORDER BY workout_id,id) FROM sets),
@@ -147,7 +149,7 @@ func sameLoadLabel(a, b string) bool {
 }
 
 // Update every key in one statement so immediate foreign keys see the
-// complete move. No row is deleted or recreated. Positions, set identities,
+// complete move. Positions, set identities,
 // completions, timer records and deletion markers all follow the exercise.
 const moveExerciseReferencesSQL = `
 	WITH rx AS (
@@ -167,6 +169,14 @@ const moveExerciseReferencesSQL = `
 		UPDATE workout_set_timers SET exercise_slug=$3 WHERE owner_id=$1 AND exercise_slug=$2
 	), tombstones AS (
 		UPDATE deleted_workout_sets SET exercise_slug=$3 WHERE owner_id=$1 AND exercise_slug=$2
+	),
+	-- A conflict must never silently turn an exclusion into a preference.
+	moved_choice AS (
+		DELETE FROM training_exercise_choices WHERE owner_id=$1 AND exercise_slug=$2 RETURNING owner_id,avoid
+	), merged_choice AS (
+		INSERT INTO training_exercise_choices(owner_id,exercise_slug,avoid)
+		SELECT owner_id,$3,avoid FROM moved_choice
+		ON CONFLICT (owner_id,exercise_slug) DO UPDATE SET avoid=training_exercise_choices.avoid OR excluded.avoid
 	), archived AS (
 		UPDATE exercise_catalog SET archived=true,merged_into=$3
 		WHERE owner_id=$1 AND slug=$2 AND NOT archived AND merged_into IS NULL RETURNING slug
