@@ -26,8 +26,9 @@ func TestPreviousSetsByTarget(t *testing.T) {
 		Side, Effort      string
 	}
 	type comparison struct {
-		WorkoutID, Day *string
-		ByTargetID     map[string]measured
+		WorkoutID, Day            *string
+		ByTargetID                map[string]measured
+		LastWorkingWeightLbBySide map[string]float64
 	}
 	previous := func(path, slug string) comparison {
 		t.Helper()
@@ -61,7 +62,7 @@ func TestPreviousSetsByTarget(t *testing.T) {
 	adhoc := "/workouts/" + adhocID
 	request("PUT", adhoc, `{"startedAt":"2025-04-01T08:00:00Z"}`, owner, 200)
 	request("PUT", adhoc+"/exercises/hammer-curl", "{}", owner, 200)
-	if got := previous(adhoc, "hammer-curl"); got.WorkoutID != nil || got.Day != nil || got.ByTargetID == nil || len(got.ByTargetID) != 0 {
+	if got := previous(adhoc, "hammer-curl"); got.WorkoutID != nil || got.Day != nil || got.ByTargetID == nil || len(got.ByTargetID) != 0 || len(got.LastWorkingWeightLbBySide) != 0 {
 		t.Fatalf("unexpected empty history: %+v", got)
 	}
 	log(adhoc, "hammer-curl", `{"weightLb":25,"reps":8,"kind":"normal"}`)
@@ -101,6 +102,9 @@ func TestPreviousSetsByTarget(t *testing.T) {
 	currentTargets := targets(current)
 	log(current, "hammer-curl", `{"weightLb":50,"reps":12,"kind":"normal"}`)
 	got := previous(current, "hammer-curl")
+	if got.LastWorkingWeightLbBySide["unspecified"] != 27.5 {
+		t.Fatalf("expected the previous working maximum even after a skipped first set: %+v", got)
+	}
 	if got.WorkoutID == nil || *got.WorkoutID != lastID || got.Day == nil || *got.Day != "2025-04-01" ||
 		len(got.ByTargetID) != 1 || got.ByTargetID[currentTargets["hammer-curl"][2]] != (measured{WeightLb: 27.5, Reps: 6, Effort: "just_right"}) {
 		t.Fatalf("expected only last session's second working set: %+v", got)
@@ -126,4 +130,54 @@ func TestPreviousSetsByTarget(t *testing.T) {
 	request("GET", current+"/exercises/hammer-curl/previous-sets", "", other, 404)
 	request("GET", current+"/exercises/hammer-curl/previous-sets", "", nil, 401)
 	request("GET", current+"/exercises/bench-press/previous-sets", "", owner, 404)
+}
+
+func TestStartingWeightsAcrossRoutines(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner := register("new-routine@example.test")
+	id := func() string { return uuid.Must(uuid.NewV4()).String() }
+	start := func(day string) string {
+		path := "/workouts/" + id()
+		request("PUT", path, `{"startedAt":"2025-12-`+day+`T08:00:00Z"}`, owner, 200)
+		request("PUT", path+"/exercises/dumbbell-bench-press", "{}", owner, 200)
+		return path
+	}
+	log := func(path, exercise, body string) {
+		request("PUT", path+"/exercises/"+exercise+"/sets/"+id(), body, owner, 200)
+	}
+	older := start("05")
+	log(older, "dumbbell-bench-press", `{"kind":"normal","weightLb":35,"reps":5}`)
+	request("PUT", older+"/finish", `{"endedAt":"2025-12-05T08:20:00Z"}`, owner, 200)
+	last := start("11")
+	for _, weight := range []int{15, 20, 17} {
+		log(last, "dumbbell-bench-press", fmt.Sprintf(`{"kind":"normal","weightLb":%d,"reps":10}`, weight))
+	}
+	request("PUT", last+"/exercises/one-arm-dumbbell-row", "{}", owner, 200)
+	log(last, "one-arm-dumbbell-row", `{"kind":"normal","weightLb":15,"reps":8,"side":"left"}`)
+	log(last, "one-arm-dumbbell-row", `{"kind":"normal","weightLb":25,"reps":8,"side":"right"}`)
+	request("PUT", last+"/finish", `{"endedAt":"2025-12-11T08:20:00Z"}`, owner, 200)
+	warmup := start("12")
+	log(warmup, "dumbbell-bench-press", `{"kind":"warmup","weightLb":30,"reps":3}`)
+	request("PUT", warmup+"/finish", `{"endedAt":"2025-12-12T08:20:00Z"}`, owner, 200)
+
+	routine := id()
+	request("PUT", "/routines/"+routine, `{"name":"New upper body","exercises":[
+		{"slug":"dumbbell-bench-press","targets":[{"repMin":8,"repMax":12}]},
+		{"slug":"one-arm-dumbbell-row","targets":[{"reps":8,"side":"left"},{"reps":8,"side":"right"}]}]}`, owner, 200)
+	current := "/workouts/" + id()
+	request("PUT", current, fmt.Sprintf(`{"routineId":%q,"startedAt":"2025-12-13T08:00:00Z"}`, routine), owner, 200)
+	var batch map[string]struct {
+		ByTargetID                map[string]json.RawMessage
+		LastWorkingWeightLbBySide map[string]float64
+	}
+	if err := json.Unmarshal(request("GET", current+"/previous-sets", "", owner, 200).Body.Bytes(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	bench := batch["dumbbell-bench-press"]
+	if len(bench.ByTargetID) != 0 || bench.LastWorkingWeightLbBySide["unspecified"] != 20 {
+		t.Fatalf("expected 20 lb per hand without inventing a matching set: %+v", bench)
+	}
+	if sides := batch["one-arm-dumbbell-row"].LastWorkingWeightLbBySide; !reflect.DeepEqual(sides, map[string]float64{"left": 15, "right": 25}) {
+		t.Fatalf("starting weights crossed sides: %+v", sides)
+	}
 }

@@ -15,6 +15,14 @@ const comparisonSQL = `(WITH previous AS (
 			AND EXISTS (SELECT 1 FROM workout_sets s
 				WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(w.owner_id,w.id,x.exercise_slug))
 		ORDER BY w.started_at DESC,w.id DESC LIMIT 1
+	), working_weights AS (
+		-- Match Statistics independently of the prescribed slots. A warm-up-only
+		-- visit or a shorter new routine must not hide the last working maximum.
+		SELECT DISTINCT ON (s.side) s.side,s.weight_lb
+		FROM workouts w JOIN workout_sets s ON (s.owner_id,s.workout_id)=(w.owner_id,w.id)
+		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at
+			AND s.exercise_slug=x.exercise_slug AND s.kind='normal' AND s.weight_lb IS NOT NULL
+		ORDER BY s.side,w.started_at DESC,w.id DESC,s.weight_lb DESC
 	), slots AS (
 		SELECT t.workout_id,t.id AS target_id,d.set_id,
 			t.prescription->>'kind' AS kind,t.prescription->>'side' AS side,
@@ -33,7 +41,11 @@ const comparisonSQL = `(WITH previous AS (
 		SELECT *,row_number() OVER (PARTITION BY workout_id,kind,side ORDER BY extra,position) AS ordinal
 		FROM slots
 	)
-	SELECT jsonb_build_object('workoutId',p.id,'day',p.local_day,'byTargetId',COALESCE((
+	SELECT jsonb_build_object('workoutId',p.id,'day',p.local_day,
+		'lastWorkingWeightLbBySide',COALESCE((
+			SELECT jsonb_object_agg(COALESCE(side,'unspecified'),weight_lb) FROM working_weights
+		),'{}'::jsonb),
+		'byTargetId',COALESCE((
 		SELECT jsonb_object_agg(cur.target_id,jsonb_strip_nulls(jsonb_build_object(
 			'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'effort',s.effort)))
 		FROM numbered cur JOIN numbered prior ON prior.workout_id=p.id
