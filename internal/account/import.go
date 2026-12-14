@@ -197,8 +197,9 @@ func (p *importPlan) save(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error
 			}
 			for _, s := range x.Sets {
 				batch.Queue(`INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,kind,tracking_type,weight_lb,reps,duration_sec,
-					distance_m,side,note,revision,timed_started_at,logged_at,rest_before_sec)
-					VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`, owner, w.ID, x.Slug, s.ID, s.Kind, s.Tracking, s.Weight, s.Reps, s.Duration, s.Distance, s.Side, s.Note, s.Revision, s.Start, s.Logged, s.Rest)
+					distance_m,side,note,revision,timed_started_at,logged_at,rest_before_sec,effort)
+					VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`, owner, w.ID, x.Slug, s.ID,
+					s.Kind, s.Tracking, s.Weight, s.Reps, s.Duration, s.Distance, s.Side, s.Note, s.Revision, s.Start, s.Logged, s.Rest, s.Effort)
 				if s.Target != nil {
 					batch.Queue("INSERT INTO workout_target_completions(owner_id,workout_id,exercise_slug,target_id,set_id) VALUES($1,$2,$3,$4,$5)", owner, w.ID, x.Slug, s.Target.ID, s.ID)
 				}
