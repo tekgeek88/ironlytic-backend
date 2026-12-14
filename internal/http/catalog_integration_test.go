@@ -36,7 +36,7 @@ func TestPersonalExerciseLibrary(t *testing.T) {
 	request("GET", "/exercises", "", nil, 401)
 	seeds := list("/exercises", owner)
 	categories := list("/categories", owner)
-	if len(seeds) != 44 || len(categories) != 8 {
+	if len(seeds) != 57 || len(categories) != 8 {
 		t.Fatalf("unexpected initial catalog size: %d exercises, %d categories", len(seeds), len(categories))
 	}
 	profiles := make(map[string]int)
@@ -67,7 +67,7 @@ func TestPersonalExerciseLibrary(t *testing.T) {
 	if ex.Slug == "" || ex.Scope != "private" || ex.Category != "Biceps" || ex.LoadLabel != "lb" || ex.Slug != read("POST", "/exercises", exBody, owner).Slug {
 		t.Fatalf("unstable custom exercise: %+v", ex)
 	}
-	if len(list("/exercises", other)) != 44 || len(list("/categories", other)) != 8 {
+	if len(list("/exercises", other)) != len(seeds) || len(list("/categories", other)) != len(categories) {
 		t.Fatal("private library visible in another account")
 	}
 	request("GET", exPath, "", other, 404)
@@ -103,7 +103,7 @@ func TestPersonalExerciseLibrary(t *testing.T) {
 	}
 	request("PATCH", "/categories/"+category.ID, `{"archived":true}`, owner, 409)
 	read("PATCH", exPath, `{"archived":true}`, owner)
-	if len(list("/exercises", owner)) != 44 || len(list("/exercises?includeArchived=true", owner)) != 45 {
+	if len(list("/exercises", owner)) != len(seeds) || len(list("/exercises?includeArchived=true", owner)) != len(seeds)+1 {
 		t.Fatal("archive did not update the available picker")
 	}
 	var hist struct {

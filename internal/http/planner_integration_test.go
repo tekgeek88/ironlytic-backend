@@ -4,12 +4,80 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/tekgeek88/ironlytic-backend/internal/config"
 	api "github.com/tekgeek88/ironlytic-backend/internal/http"
 	"github.com/tekgeek88/ironlytic-backend/internal/platform/db"
 )
+
+func TestHomeGymEquipmentInCatalogAndPlanner(t *testing.T) {
+	pool := newIsolatedRuntimeDB(t)
+	cfg := config.Config{CORSAllowedOrigins: []string{"http://localhost"}, AppEnv: "staging", SessionCookieName: "ironlytic_test", SessionTTLHours: 1}
+	router := api.NewRouter(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
+	call, register := workoutTestClient(t, router)
+	owner := register("home-gym@example.test")
+	call("PUT", "/training-preferences", `{"equipment":["smith machine","dip station","functional trainer"]}`, owner, 200)
+	type options struct {
+		ExampleRequest   string
+		Equipment        []string
+		TrainingDefaults struct{ Equipment []string }
+	}
+	opts := importResponse[options](t, call("GET", "/planner/options?program=true", "", owner, 200))
+	gear := []string{"dip station", "functional trainer", "smith machine"}
+	if !slices.Equal(opts.TrainingDefaults.Equipment, gear) {
+		t.Fatalf("saved equipment changed: %v", opts.TrainingDefaults.Equipment)
+	}
+	for _, item := range gear {
+		if !slices.Contains(opts.Equipment, item) {
+			t.Fatalf("missing equipment option %q", item)
+		}
+	}
+
+	// Check the complete eligible set, independent of which lifts the draft selects.
+	type lift struct{ Slug string }
+	type draft struct{ Choices []lift }
+	check := func(items, want, exclude []string) {
+		t.Helper()
+		query := url.Values{"equipment": items}
+		catalog := importResponse[[]lift](t, call("GET", "/exercises?"+query.Encode(), "", owner, 200))
+		body, err := json.Marshal(map[string]any{
+			"prompt": opts.ExampleRequest, "example": true,
+			"constraints": map[string]any{"minutes": 30, "focus": "Full body", "equipment": items},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan := importResponse[draft](t, call("POST", "/planner/draft", string(body), owner, 200))
+		for source, choices := range map[string][]lift{"catalog": catalog, "planner": plan.Choices} {
+			for _, slug := range want {
+				if !slices.Contains(choices, lift{slug}) {
+					t.Errorf("%s missing %s with %v", source, slug, items)
+				}
+			}
+			for _, slug := range exclude {
+				if slices.Contains(choices, lift{slug}) {
+					t.Errorf("%s offered %s with only %v", source, slug, items)
+				}
+			}
+		}
+	}
+	cables := []string{"cable-bicep-curl", "cable-lateral-raise", "cable-woodchop", "single-arm-cable-row", "cable-chest-fly"}
+	rope := []string{"cable-face-pull", "cable-pull-through", "cable-overhead-triceps-extension", "rope-triceps-pushdown", "kneeling-cable-crunch"}
+	check([]string{"cable machine"}, cables, append(rope, "cable-chest-press"))
+	check([]string{"cable machine", "rope attachment"}, rope, []string{"cable-chest-press"})
+	check([]string{"rope attachment"}, nil, rope)
+	check([]string{"functional trainer"}, append(cables, "cable-chest-press"),
+		append(rope, "seated-cable-row", "lat-pulldown", "dip", "smith-machine-squat"))
+	check([]string{"functional trainer", "rope attachment"}, rope, []string{"lat-pulldown"})
+	check([]string{"smith machine"}, []string{"smith-machine-squat", "smith-machine-romanian-deadlift"},
+		[]string{"smith-machine-bench-press", "barbell-back-squat", "cable-chest-press", "dip"})
+	check(append(gear, "adjustable bench", "lat pulldown machine", "cable row machine"),
+		[]string{"smith-machine-bench-press", "smith-machine-shoulder-press", "dip", "lat-pulldown", "seated-cable-row"},
+		[]string{"bench-press", "barbell-back-squat", "pull-up"})
+}
 
 func TestStagingPlannerExample(t *testing.T) {
 	pool := newIsolatedRuntimeDB(t)
