@@ -32,11 +32,14 @@ func registerCatalog(route func(string, string, action)) {
 	route("GET", "/exercises", catalog)
 	route("POST", "/exercises", createExercise)
 	route("GET", "/exercises/:slug", getExercise)
+	route("PUT", "/exercises/:slug/preferences", savePreferences)
 	route("PATCH", "/exercises/:slug", updateExercise)
 }
 
 func catalog(c *gin.Context, r request) (any, error) {
-	const sql = "SELECT " + exerciseJSON + ` || jsonb_build_object('recentAt',recent.used_at)` + fromExercise + `
+	const sql = "SELECT " + exerciseJSON + ` || jsonb_build_object(
+            'recentAt',recent.used_at, 'favorite',COALESCE(pref.favorite,false),
+            'aliases',COALESCE(pref.aliases,'{}'::text[]), 'lastWorkingSet',history.result)` + fromExercise + `
         LEFT JOIN (
             SELECT x.exercise_slug, max(w.started_at) AS used_at FROM workout_exercises x
             JOIN workouts w ON (w.owner_id,w.id)=(x.owner_id,x.workout_id)
@@ -44,7 +47,17 @@ func catalog(c *gin.Context, r request) (any, error) {
                 SELECT FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
             ) GROUP BY x.exercise_slug
         ) recent ON recent.exercise_slug=e.slug
-        WHERE (e.owner_id IS NULL OR e.owner_id=$1) AND ($2 OR NOT e.archived)
+        LEFT JOIN exercise_preferences pref ON pref.owner_id=$1 AND pref.exercise_slug=e.slug
+        LEFT JOIN (
+            SELECT DISTINCT ON (s.exercise_slug) s.exercise_slug, jsonb_strip_nulls(jsonb_build_object(
+                'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,
+                'distanceM',s.distance_m,'side',s.side,'effort',s.effort)) AS result
+            FROM workout_sets s JOIN workouts w ON (w.owner_id,w.id)=(s.owner_id,s.workout_id)
+            WHERE s.owner_id=$1 AND s.kind='normal' AND w.ended_at IS NOT NULL
+            ORDER BY s.exercise_slug,w.started_at DESC,w.id DESC,s.weight_lb DESC NULLS LAST,
+                s.reps DESC NULLS LAST,s.position DESC
+        ) history ON history.exercise_slug=e.slug
+        WHERE e.merged_into IS NULL AND (e.owner_id IS NULL OR e.owner_id=$1) AND ($2 OR NOT e.archived)
         AND equipment_matches(e.equipment_options,$3::text[])
         AND ($4::text='' OR (e.slug<>$4 AND e.movement=(
             SELECT src.movement FROM exercise_catalog src WHERE src.slug=$4 AND (src.owner_id IS NULL OR src.owner_id=$1))))
@@ -77,7 +90,7 @@ func listCategories(c *gin.Context, r request) (any, error) {
 func (r request) exerciseDefinition(slug string) (json.RawMessage, error) {
 	var result json.RawMessage
 	err := r.tx.QueryRow(r.ctx, "SELECT "+exerciseJSON+fromExercise+
-		" WHERE e.slug=$1 AND (e.owner_id IS NULL OR e.owner_id=$2)", slug, r.owner).Scan(&result)
+		" WHERE e.slug=$1 AND e.merged_into IS NULL AND (e.owner_id IS NULL OR e.owner_id=$2)", slug, r.owner).Scan(&result)
 	return result, err
 }
 
@@ -251,7 +264,7 @@ func updateExercise(c *gin.Context, r request) (any, error) {
 	// Resolve ownership before checking names so an inaccessible slug cannot
 	// reveal or be confused with another account's exercise.
 	var currentName string
-	if err := r.tx.QueryRow(r.ctx, "SELECT name FROM exercise_catalog WHERE slug=$1 AND owner_id=$2", r.slug, r.owner).Scan(&currentName); err != nil {
+	if err := r.tx.QueryRow(r.ctx, "SELECT name FROM exercise_catalog WHERE slug=$1 AND owner_id=$2 AND merged_into IS NULL", r.slug, r.owner).Scan(&currentName); err != nil {
 		return nil, err
 	}
 	if in.Name != nil && exercisename.Key(*in.Name) != exercisename.Key(currentName) {
@@ -305,7 +318,7 @@ func (r request) checkExerciseName(name, exclude string) error {
 	if key == "" {
 		return invalid("Include a letter or number in the exercise name.")
 	}
-	rows, err := r.readMany("SELECT "+exerciseJSON+fromExercise+" WHERE e.owner_id IS NULL OR e.owner_id=$1 ORDER BY e.owner_id NULLS FIRST,e.name,e.slug", r.owner)
+	rows, err := r.readMany("SELECT "+exerciseJSON+fromExercise+" WHERE e.merged_into IS NULL AND (e.owner_id IS NULL OR e.owner_id=$1) ORDER BY e.owner_id NULLS FIRST,e.name,e.slug", r.owner)
 	if err != nil {
 		return err
 	}

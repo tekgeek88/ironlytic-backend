@@ -32,6 +32,17 @@ After migration `000016_set_effort`, set writes accept an optional `effort` of `
 
 Workout detail returns the rating or `null`. Previous-set comparisons include the rating when present. Schema version 2 account exports preserve the rating, and older backups without this field still import.
 
+## Workout review and exercise library
+
+Apply migration `000017_workout_review_and_exercise_preferences` and reapply `scripts/runtime-grants.sql` before starting this API. The runtime check now includes the owner-scoped preferences table. Migration 17 is additive. Rolling it down drops feedback, preferences and merge markers and does not undo confirmed history moves.
+
+- `PUT /workouts/:workoutId/finish` accepts optional `effort` (same values as set ratings) and a workout `note` of up to 1,000 characters. Only the first successful finish sets them. Workout details include both.
+- `GET /workouts/:workoutId/previous-sets` returns the last working maximum and the corresponding per-side set evidence. Warm-ups, other accounts and open sessions are excluded.
+- `GET /workouts/:workoutId/summary` returns the completed workout, comparable prior visit and highlights. `GET /statistics?today=YYYY-MM-DD` groups activity by recorded local day. Only working sets count for records and volume. Volume is recorded pounds multiplied by reps, with no extra per-hand multiplier. `GET /exercises/:slug/history` accepts an optional `side=left` or `side=right` before best-set ranking.
+- `GET /exercises` includes personal favorites, aliases and prior working performance. `PUT /exercises/:slug/preferences` accepts `favorite` and `aliases` together. An empty list and false clear preferences. Allow up to 12 aliases of 60 characters each.
+- `POST /exercises/:slug/merge/preview` takes `destinationSlug`. Review the counts before sending both `destinationSlug` and `previewToken` to `POST /exercises/:slug/merge`. Only a private, active source owned by the caller may be retired. Definitions must match in tracking type, load label and side support. An active session, a workout or routine containing both entries, stale preview or excess aliases blocks the move. Confirmation updates references and combines preferences in one transaction.
+- Version 2 backups include workout reviews and an optional `exercisePreferences` section. Old exports without these fields still import. A conflicting preference or reimport of a previously merged source is reported without overwriting the destination.
+
 ## Verify with PostgreSQL
 
 Point `IRONLYTIC_TEST_DATABASE_URL` at a disposable PostgreSQL 16 database with an administrator login/password that can create temporary test roles, schemas and the pgcrypto extension. Install Python 3 and psql for the test provisioning helper. Then run `go test ./... -count=1`. Integration tests create isolated schemas, initialize them with the migration login, connect as new restricted API logins, verify database-level ownership boundaries, and exercise registration, ownership checks, recording sets, retries, corrections, finished-session progress and repetition. The existing CI test job supplies a PostgreSQL service automatically.

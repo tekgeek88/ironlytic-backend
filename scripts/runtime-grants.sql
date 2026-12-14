@@ -13,7 +13,7 @@ GRANT SELECT, INSERT ON :"schema".sessions TO :"runtime";
 GRANT UPDATE (last_seen_at, revoked_at, updated_at) ON :"schema".sessions TO :"runtime";
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     :"schema".workouts, :"schema".workout_exercises, :"schema".workout_sets,
-    :"schema".deleted_workout_sets, :"schema".exercise_categories, :"schema".exercise_catalog,
+    :"schema".deleted_workout_sets, :"schema".exercise_categories, :"schema".exercise_catalog, :"schema".exercise_preferences,
     :"schema".routines, :"schema".routine_exercises, :"schema".workout_targets,
     :"schema".workout_target_completions, :"schema".workout_set_timers TO :"runtime";
 GRANT USAGE ON SEQUENCE :"schema".workout_exercises_position_seq,

@@ -18,17 +18,24 @@ import (
 
 // These are the rows in a schemaVersion 2 account export. Owner IDs and account
 // settings are intentionally absent: every write belongs to the current session.
+type exercisePreference struct {
+	Slug     string   `json:"exercise_slug"`
+	Favorite bool     `json:"favorite"`
+	Aliases  []string `json:"aliases"`
+}
 type backup struct {
-	Version          int               `json:"schemaVersion"`
-	Categories       []category        `json:"categories"`
-	Exercises        []exercise        `json:"exercises"`
-	Routines         []routine         `json:"routines"`
-	RoutineExercises []routineExercise `json:"routineExercises"`
-	Workouts         []session         `json:"workouts"`
-	WorkoutExercises []sessionExercise `json:"workoutExercises"`
-	PlannedSets      []plannedSet      `json:"plannedSets"`
-	Sets             []loggedSet       `json:"sets"`
-	CompletedTargets []completion      `json:"completedTargets"`
+	mergedExercises  map[string]bool      // destination-only markers, never supplied by an export
+	Preferences      []exercisePreference `json:"exercisePreferences"`
+	Version          int                  `json:"schemaVersion"`
+	Categories       []category           `json:"categories"`
+	Exercises        []exercise           `json:"exercises"`
+	Routines         []routine            `json:"routines"`
+	RoutineExercises []routineExercise    `json:"routineExercises"`
+	Workouts         []session            `json:"workouts"`
+	WorkoutExercises []sessionExercise    `json:"workoutExercises"`
+	PlannedSets      []plannedSet         `json:"plannedSets"`
+	Sets             []loggedSet          `json:"sets"`
+	CompletedTargets []completion         `json:"completedTargets"`
 }
 type category struct {
 	ID, Name string
@@ -55,6 +62,8 @@ type routineExercise struct {
 	Targets  []json.RawMessage
 }
 type session struct {
+	Effort    *string `json:"effort"`
+	Note      string  `json:"note"`
 	ID, Title string
 	Started   time.Time          `json:"started_at"`
 	Ended     *time.Time         `json:"ended_at"`
@@ -126,6 +135,7 @@ func decodeBackup(blob []byte) (*backup, error) {
 	// are walked one row at a time so a small file of nulls or empty rows
 	// cannot preallocate millions of training records.
 	var envelope struct {
+		ExercisePreferences                                                                                                json.RawMessage
 		SchemaVersion                                                                                                      int
 		Profile                                                                                                            json.RawMessage
 		Categories, Exercises, Routines, RoutineExercises, Workouts, WorkoutExercises, PlannedSets, Sets, CompletedTargets json.RawMessage
@@ -139,6 +149,10 @@ func decodeBackup(blob []byte) (*backup, error) {
 	if len(envelope.Profile) == 0 || envelope.Profile[0] != '{' {
 		return nil, errors.New("The backup is missing its profile.")
 	}
+	// Earlier schema 2 exports predate aliases and favorites.
+	if len(envelope.ExercisePreferences) == 0 {
+		envelope.ExercisePreferences = json.RawMessage("[]")
+	}
 	b := backup{Version: 2}
 	budget := 50000
 	sections := []struct {
@@ -146,6 +160,7 @@ func decodeBackup(blob []byte) (*backup, error) {
 		raw    json.RawMessage
 		target any
 	}{
+		{"exercisePreferences", envelope.ExercisePreferences, &b.Preferences},
 		{"categories", envelope.Categories, &b.Categories}, {"exercises", envelope.Exercises, &b.Exercises},
 		{"routines", envelope.Routines, &b.Routines}, {"routineExercises", envelope.RoutineExercises, &b.RoutineExercises},
 		{"workouts", envelope.Workouts, &b.Workouts}, {"workoutExercises", envelope.WorkoutExercises, &b.WorkoutExercises},
@@ -265,6 +280,20 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 		}
 		definitions[e.Slug] = e
 	}
+	if _, err := indexRows(b.Preferences, func(p *exercisePreference) string { return p.Slug }); err != nil {
+		return err
+	}
+	for i := range b.Preferences {
+		p := &b.Preferences[i]
+		if _, ok := definitions[p.Slug]; !ok || p.Aliases == nil || len(p.Aliases) > 12 || (!p.Favorite && len(p.Aliases) == 0) {
+			return badBackup
+		}
+		aliases, err := workout.CleanAliases(p.Aliases)
+		if err != nil {
+			return badBackup
+		}
+		p.Aliases = aliases
+	}
 	routines, err := indexRows(b.Routines, func(r *routine) string { return r.ID })
 	if err != nil {
 		return err
@@ -327,6 +356,9 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 		w := &b.Workouts[i]
 		if !validID(w.ID) || !validName(w.Title) || w.Started.IsZero() || w.Ended != nil && w.Ended.Before(w.Started) || w.Routine != nil && routines[*w.Routine] == nil {
 			return badBackup
+		}
+		if !workout.ValidWorkoutReview(w.Effort, w.Note) || (w.Ended == nil && (w.Effort != nil || w.Note != "")) {
+			return errors.New("A workout has invalid finish feedback.")
 		}
 		zone := locations[w.Zone]
 		if zone == nil {

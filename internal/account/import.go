@@ -144,8 +144,30 @@ func destinationBackup(ctx context.Context, tx pgx.Tx, owner uuid.UUID, source *
 		return nil, err
 	}
 	var dest backup
-	err = json.Unmarshal(raw, &dest)
-	return &dest, err
+	if err = json.Unmarshal(raw, &dest); err != nil {
+		return nil, err
+	}
+	if len(source.Exercises) > 0 {
+		// A pre-merge backup must not resurrect a retired exercise or collide
+		// with its retained primary key when imported for a second time.
+		rows, err := tx.Query(ctx, "SELECT slug FROM exercise_catalog WHERE owner_id=$1 AND merged_into IS NOT NULL", owner)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		dest.mergedExercises = map[string]bool{}
+		for rows.Next() {
+			var slug string
+			if err := rows.Scan(&slug); err != nil {
+				return nil, err
+			}
+			dest.mergedExercises[slug] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return &dest, nil
 }
 
 func transactionRace(err error) bool {
@@ -193,6 +215,9 @@ func (p *importPlan) save(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error
 		batch.Queue(`INSERT INTO exercise_catalog(owner_id,slug,name,category_id,tracking_type,load_label,supports_side,measurement_hint,archived)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, owner, e.Slug, e.Name, e.Category, e.Tracking, e.Load, e.Side, e.Hint, e.Archived)
 	}
+	for _, pref := range p.preferences {
+		batch.Queue("INSERT INTO exercise_preferences(owner_id,exercise_slug,favorite,aliases) VALUES($1,$2,$3,$4)", owner, pref.Slug, pref.Favorite, pref.Aliases)
+	}
 	for _, r := range p.routines {
 		batch.Queue("INSERT INTO routines(owner_id,id,name,create_fingerprint) VALUES($1,$2,$3,$4)", owner, r.ID, r.Name, routineFingerprint(r))
 		for _, x := range r.Exercises {
@@ -204,8 +229,8 @@ func (p *importPlan) save(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error
 		}
 	}
 	for _, w := range p.workouts {
-		batch.Queue(`INSERT INTO workouts(owner_id,id,title,started_at,local_day,time_zone,ended_at,routine_id)
-		VALUES($1,$2,$3,$4,$5::text::date,$6,$7,$8)`, owner, w.ID, w.Title, w.Started, w.Day, w.Zone, w.Ended, w.Routine)
+		batch.Queue(`INSERT INTO workouts(owner_id,id,title,started_at,local_day,time_zone,ended_at,routine_id,effort,note)
+		VALUES($1,$2,$3,$4,$5::text::date,$6,$7,$8,$9,$10)`, owner, w.ID, w.Title, w.Started, w.Day, w.Zone, w.Ended, w.Routine, w.Effort, w.Note)
 		for _, x := range w.Exercises {
 			batch.Queue("INSERT INTO workout_exercises(owner_id,workout_id,exercise_slug) VALUES($1,$2,$3)", owner, w.ID, x.Slug)
 			for _, t := range x.Targets {
