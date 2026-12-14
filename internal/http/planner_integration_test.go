@@ -16,6 +16,13 @@ func TestStagingPlannerExample(t *testing.T) {
 	router := api.NewRouter(config.Config{CORSAllowedOrigins: []string{"http://localhost"}, AppEnv: "staging", SessionCookieName: "ironlytic_test", SessionTTLHours: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
 	call, register := workoutTestClient(t, router)
 	owner := register("planner@example.test")
+	// Legacy same-name private definitions must never replace canonical shared
+	// identifiers selected by the AI planner.
+	var legacy struct{ Slug string }
+	if err := json.Unmarshal(call("POST", "/exercises", `{"name":"Legacy planner press","categoryId":"chest","trackingType":"weight_reps","loadLabel":"lb per hand"}`, owner, 200).Body.Bytes(), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	seedLegacyWorkoutRow(t, pool, call("GET", "/auth/me", "", owner, 200), "UPDATE exercise_catalog SET name='Dumbbell Bench Press' WHERE owner_id=$1 AND slug=$2", legacy.Slug)
 	call("GET", "/planner/options", "", nil, 401)
 	var options struct {
 		Live, Example  bool
