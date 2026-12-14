@@ -24,7 +24,9 @@ type exercisePreference struct {
 	Aliases  []string `json:"aliases"`
 }
 type backup struct {
-	mergedExercises  map[string]bool      // destination-only markers, never supplied by an export
+	mergedExercises map[string]bool              // destination-only markers, never supplied by an export
+	Training        *workout.TrainingPreferences `json:"trainingPreferences,omitempty"`
+
 	Preferences      []exercisePreference `json:"exercisePreferences"`
 	Version          int                  `json:"schemaVersion"`
 	Categories       []category           `json:"categories"`
@@ -135,7 +137,7 @@ func decodeBackup(blob []byte) (*backup, error) {
 	// are walked one row at a time so a small file of nulls or empty rows
 	// cannot preallocate millions of training records.
 	var envelope struct {
-		ExercisePreferences                                                                                                json.RawMessage
+		TrainingPreferences, ExercisePreferences                                                                           json.RawMessage
 		SchemaVersion                                                                                                      int
 		Profile                                                                                                            json.RawMessage
 		Categories, Exercises, Routines, RoutineExercises, Workouts, WorkoutExercises, PlannedSets, Sets, CompletedTargets json.RawMessage
@@ -154,6 +156,16 @@ func decodeBackup(blob []byte) (*backup, error) {
 		envelope.ExercisePreferences = json.RawMessage("[]")
 	}
 	b := backup{Version: 2}
+	// Older schema 2 files omit training defaults entirely.
+	if len(envelope.TrainingPreferences) > 0 {
+		prefs, _, err := workout.DecodeTrainingPreferences(envelope.TrainingPreferences)
+		if err != nil {
+			return nil, badBackup
+		}
+		if !prefs.Empty() {
+			b.Training = &prefs
+		}
+	}
 	budget := 50000
 	sections := []struct {
 		name   string
@@ -279,6 +291,13 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 			return badBackup
 		}
 		definitions[e.Slug] = e
+	}
+	if b.Training != nil {
+		for _, slug := range slices.Concat(b.Training.PreferredExercises, b.Training.AvoidExercises) {
+			if _, ok := definitions[slug]; !ok {
+				return badBackup
+			}
+		}
 	}
 	if _, err := indexRows(b.Preferences, func(p *exercisePreference) string { return p.Slug }); err != nil {
 		return err

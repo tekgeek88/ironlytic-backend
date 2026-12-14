@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/gofrs/uuid/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -15,6 +16,7 @@ import (
 	"github.com/tekgeek88/ironlytic-backend/internal/domain"
 	"github.com/tekgeek88/ironlytic-backend/internal/http/middleware"
 	platformdb "github.com/tekgeek88/ironlytic-backend/internal/platform/db"
+	"github.com/tekgeek88/ironlytic-backend/internal/workout"
 )
 
 type units struct {
@@ -165,7 +167,7 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	data, err := trainingRows(ctx, tx, user.ID.String(), nil)
+	data, err := trainingRows(ctx, tx, user.ID, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -177,8 +179,15 @@ func exportAccount(ctx context.Context, tx pgx.Tx, user *domain.User) (map[strin
 
 // A nil workout selection exports the whole account. The importer only reads
 // history for sessions which can match this upload (and the current active one).
-func trainingRows(ctx context.Context, tx pgx.Tx, owner string, workoutIDs []string) (map[string]any, error) {
+func trainingRows(ctx context.Context, tx pgx.Tx, owner uuid.UUID, workoutIDs []string) (map[string]any, error) {
 	data := map[string]any{}
+	prefs, err := workout.LoadTrainingPreferences(ctx, tx, owner)
+	if err != nil {
+		return nil, err
+	}
+	if !prefs.Empty() {
+		data["trainingPreferences"] = prefs
+	}
 	// These are fixed training tables. Credentials, session tokens and deletion receipts are never exported.
 	sections := []struct{ name, table, order string }{
 		{"categories", "exercise_categories", "name,id"},

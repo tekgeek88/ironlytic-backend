@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gofrs/uuid/v5"
@@ -217,7 +218,7 @@ func (r request) checkRoutineAvailable(id uuid.UUID) error {
 	return rows.Err()
 }
 
-func (r request) startRoutine(id uuid.UUID, created bool) (any, error) {
+func (r request) startRoutine(id uuid.UUID, created bool, startedAt time.Time, selections []recommendationSelection) (any, error) {
 	if !created {
 		var same bool
 		err := r.tx.QueryRow(r.ctx, "SELECT routine_id IS NOT DISTINCT FROM $3 FROM workouts WHERE owner_id=$1 AND id=$2", r.owner, r.id, id).Scan(&same)
@@ -235,6 +236,19 @@ func (r request) startRoutine(id uuid.UUID, created bool) (any, error) {
 	if err := r.checkRoutineAvailable(id); err != nil {
 		return nil, err
 	}
+	// Only the initial insert accepts adjustments. A retried start must never
+	// recalculate or overwrite targets after logging has begun.
+	var adjusted map[string][]routineTarget
+	if len(selections) > 0 {
+		options, err := r.recommendations(id, startedAt)
+		if err != nil {
+			return nil, err
+		}
+		adjusted, err = selectedTargets(options, selections)
+		if err != nil {
+			return nil, err
+		}
+	}
 	_, err := r.tx.Exec(r.ctx, `INSERT INTO workout_exercises(owner_id,workout_id,exercise_slug)
 		SELECT owner_id,$2,exercise_slug FROM routine_exercises WHERE owner_id=$1 AND routine_id=$3 ORDER BY position`, r.owner, r.id, id)
 	if err != nil {
@@ -242,8 +256,8 @@ func (r request) startRoutine(id uuid.UUID, created bool) (any, error) {
 	}
 	_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_targets(owner_id,workout_id,exercise_slug,position,prescription)
 		SELECT rx.owner_id,$2,rx.exercise_slug,t.ord,t.prescription
-		FROM routine_exercises rx CROSS JOIN LATERAL jsonb_array_elements(rx.targets) WITH ORDINALITY AS t(prescription,ord)
-		WHERE rx.owner_id=$1 AND rx.routine_id=$3`, r.owner, r.id, id)
+		FROM routine_exercises rx CROSS JOIN LATERAL jsonb_array_elements(COALESCE($4::jsonb->rx.exercise_slug,rx.targets)) WITH ORDINALITY AS t(prescription,ord)
+		WHERE rx.owner_id=$1 AND rx.routine_id=$3`, r.owner, r.id, id, adjusted)
 	return gin.H{"id": r.id}, err
 }
 

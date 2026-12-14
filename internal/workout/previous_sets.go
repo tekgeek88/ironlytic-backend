@@ -6,29 +6,23 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Match each planned slot with its most recent prior session for this lift.
-// The scalar subquery is correlated with the authenticated workout (cur) and
-// exercise (x). Number skipped slots too so later results cannot move up.
-const comparisonSQL = `(WITH previous AS (
-		SELECT w.id,w.local_day FROM workouts w
-		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at
-			AND EXISTS (SELECT 1 FROM workout_sets s
-				WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(w.owner_id,w.id,x.exercise_slug))
-		ORDER BY w.started_at DESC,w.id DESC LIMIT 1
-	), visits AS (
+// Reuse the same last two working visits for in-workout history and pre-start
+// suggestions. The caller supplies cur.id (NULL before start), cur.started_at
+// and x.exercise_slug. No private notes are included.
+const workingVisitsSQL = `visits AS (
 		-- Rank whole visits separately for each kind and side. A warm-up-only
 		-- visit must not obscure the latest working weight or turn two sets
 		-- in one visit into evidence of progress over two sessions.
 		SELECT s.kind,s.side,w.id,w.local_day,max(s.weight_lb) AS weight_lb,
 			row_number() OVER (PARTITION BY s.kind,s.side ORDER BY w.started_at DESC,w.id DESC) AS recency
 		FROM workouts w JOIN workout_sets s ON (s.owner_id,s.workout_id)=(w.owner_id,w.id)
-		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at AND s.exercise_slug=x.exercise_slug
+		WHERE w.owner_id=$1 AND w.id IS DISTINCT FROM cur.id AND w.ended_at<=cur.started_at AND s.exercise_slug=x.exercise_slug
 			AND (s.kind='warmup' OR (s.kind='normal' AND s.weight_lb IS NOT NULL))
 		GROUP BY s.kind,s.side,w.id,w.started_at,w.local_day
 	), working AS (
 		-- Keep the latest two visits even if incomplete or unrated. Otherwise
 		-- a skipped set could silently turn an older success into a streak.
-		SELECT COALESCE(w.side,'unspecified') AS side_key,w.recency,w.weight_lb,
+		SELECT COALESCE(w.side,'unspecified') AS side_key,w.recency,w.weight_lb,w.id AS visit_id,
 			jsonb_build_object(
 				'day',w.local_day,
 				'complete',NOT EXISTS (
@@ -49,7 +43,18 @@ const comparisonSQL = `(WITH previous AS (
 				)
 			) AS session_data
 		FROM visits w WHERE w.kind='normal' AND w.recency<=2
-	), slots AS (
+	)`
+
+// Match each planned slot with its most recent prior session for this lift.
+// The scalar subquery is correlated with the authenticated workout (cur) and
+// exercise (x). Number skipped slots too so later results cannot move up.
+const comparisonSQL = `(WITH previous AS (
+		SELECT w.id,w.local_day FROM workouts w
+		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at
+			AND EXISTS (SELECT 1 FROM workout_sets s
+				WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(w.owner_id,w.id,x.exercise_slug))
+		ORDER BY w.started_at DESC,w.id DESC LIMIT 1
+	), ` + workingVisitsSQL + `, slots AS (
 		SELECT t.workout_id,t.id AS target_id,d.set_id,
 			t.prescription->>'kind' AS kind,t.prescription->>'side' AS side,
 			0 AS extra,t.position
@@ -95,7 +100,15 @@ const comparisonSQL = `(WITH previous AS (
 			AND prior.kind=cur.kind AND prior.side IS NOT DISTINCT FROM cur.side AND prior.ordinal=cur.ordinal
 		JOIN workout_sets s ON (s.owner_id,s.workout_id,s.exercise_slug,s.id)=($1,prior.workout_id,x.exercise_slug,prior.set_id)
 		WHERE cur.workout_id=$2 AND s.kind=cur.kind AND s.side IS NOT DISTINCT FROM cur.side
-	),'{}'::jsonb)) FROM (SELECT 1) anchor LEFT JOIN previous p ON true)`
+	),'{}'::jsonb)) || jsonb_strip_nulls(jsonb_build_object(
+		'progression',tp.progression,
+		'incrementLb', CASE WHEN e.equipment_options @> '[["dumbbells"]]'::jsonb THEN tp.dumbbell_increment_lb END,
+		'avoidProgression',tc.avoid
+	)) FROM exercise_catalog e
+	LEFT JOIN previous p ON true
+	LEFT JOIN training_preferences tp ON tp.owner_id=$1
+	LEFT JOIN training_exercise_choices tc ON tc.owner_id=$1 AND tc.exercise_slug=e.slug
+	WHERE e.slug=x.exercise_slug AND (e.owner_id IS NULL OR e.owner_id=$1))`
 
 func previousSets(_ *gin.Context, r request) (any, error) {
 	const sql = "SELECT " + comparisonSQL + `

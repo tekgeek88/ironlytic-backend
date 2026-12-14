@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-// Only the planner request, reviewed constraints and shared catalog choices reach the provider.
+// The provider receives the request, constraints and shared choices. Opted-in
+// planning can also include goal, experience and preferred public lifts.
 type model struct {
 	key, name string
 	client    *http.Client

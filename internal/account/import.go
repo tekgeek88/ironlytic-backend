@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tekgeek88/ironlytic-backend/internal/domain"
 	"github.com/tekgeek88/ironlytic-backend/internal/http/middleware"
+	"github.com/tekgeek88/ironlytic-backend/internal/workout"
 )
 
 const maxBackupBytes = 8 << 20
@@ -74,6 +75,16 @@ func importBackup(pool *pgxpool.Pool, preview bool) gin.HandlerFunc {
 				}
 				if invalid = src.assemble(categories, exercises); invalid != nil {
 					return invalid
+				}
+				if src.Training != nil {
+					ok, err := workout.ValidTrainingEquipment(ctx, tx, src.Training.Equipment)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						invalid = errors.New("The backup contains unknown training equipment.")
+						return invalid
+					}
 				}
 				dest, err := destinationBackup(ctx, tx, user.ID, src)
 				if err != nil {
@@ -135,7 +146,7 @@ func destinationBackup(ctx context.Context, tx pgx.Tx, owner uuid.UUID, source *
 	if matches == nil {
 		matches = []string{}
 	}
-	data, err := trainingRows(ctx, tx, owner.String(), matches)
+	data, err := trainingRows(ctx, tx, owner, matches)
 	if err != nil {
 		return nil, err
 	}
@@ -214,6 +225,9 @@ func (p *importPlan) save(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error
 	for _, e := range p.exercises {
 		batch.Queue(`INSERT INTO exercise_catalog(owner_id,slug,name,category_id,tracking_type,load_label,supports_side,measurement_hint,archived)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, owner, e.Slug, e.Name, e.Category, e.Tracking, e.Load, e.Side, e.Hint, e.Archived)
+	}
+	if p.training != nil {
+		p.training.QueueInsert(&batch, owner)
 	}
 	for _, pref := range p.preferences {
 		batch.Queue("INSERT INTO exercise_preferences(owner_id,exercise_slug,favorite,aliases) VALUES($1,$2,$3,$4)", owner, pref.Slug, pref.Favorite, pref.Aliases)

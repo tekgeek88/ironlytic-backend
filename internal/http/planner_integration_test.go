@@ -62,3 +62,54 @@ func TestStagingPlannerExample(t *testing.T) {
 	payload["example"] = false
 	call("POST", "/planner/draft", body(), owner, 503)
 }
+
+func TestPlannerUsesOnlyOptedInCurrentTrainingPreferences(t *testing.T) {
+	pool := newIsolatedRuntimeDB(t)
+	router := api.NewRouter(config.Config{CORSAllowedOrigins: []string{"http://localhost"}, AppEnv: "staging", SessionCookieName: "ironlytic_test", SessionTTLHours: 1}, slog.New(slog.NewTextHandler(io.Discard, nil)), &db.Postgres{Pool: pool})
+	call, register := workoutTestClient(t, router)
+	owner := register("planned-lifts@example.test")
+	other := register("other-lifts@example.test")
+	call("PUT", "/training-preferences", `{"minutes":45,"preferredExercises":["hammer-curl"],"avoidExercises":["dumbbell-bench-press"]}`, owner, 200)
+	var options struct {
+		ExampleRequest   string
+		TrainingDefaults struct {
+			Revision                            string
+			Minutes, PreferredCount, AvoidCount int
+		}
+	}
+	if err := json.Unmarshal(call("GET", "/planner/options", "", owner, 200).Body.Bytes(), &options); err != nil {
+		t.Fatal(err)
+	}
+	saved := options.TrainingDefaults
+	if saved.Revision == "" || saved.Minutes != 45 || saved.PreferredCount != 1 || saved.AvoidCount != 1 {
+		t.Fatalf("unexpected planner settings %+v", saved)
+	}
+	payload := map[string]any{"prompt": options.ExampleRequest, "example": true,
+		"constraints": map[string]any{"minutes": 30, "focus": "Upper body", "equipment": []string{"dumbbells", "bench"}}}
+	body := func() string { b, _ := json.Marshal(payload); return string(b) }
+	checkDraft := func(wantFirst string, expectBench bool) {
+		t.Helper()
+		var d struct {
+			Exercises, Choices []struct{ Slug string }
+		}
+		if err := json.Unmarshal(call("POST", "/planner/draft", body(), owner, 200).Body.Bytes(), &d); err != nil || len(d.Exercises) == 0 || d.Exercises[0].Slug != wantFirst {
+			t.Fatalf("invalid draft %+v", d)
+		}
+		hasBench := false
+		for _, choice := range d.Choices {
+			if choice.Slug == "dumbbell-bench-press" {
+				hasBench = true
+			}
+		}
+		if hasBench != expectBench {
+			t.Fatal("swap menu ignored exercise preferences")
+		}
+	}
+	checkDraft("dumbbell-bench-press", true)
+	payload["trainingRevision"] = saved.Revision
+	checkDraft("hammer-curl", false)
+	call("POST", "/planner/interpret", body(), other, 409)
+	call("POST", "/planner/draft", body(), other, 409)
+	call("PUT", "/training-preferences", "{}", owner, 200)
+	call("POST", "/planner/draft", body(), owner, 409)
+}
