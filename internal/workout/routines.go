@@ -15,8 +15,11 @@ import (
 
 type routineTarget struct {
 	measurements
-	Kind    string `json:"kind"`
-	RestSec *int   `json:"restSec,omitempty"`
+	// Set only on a workout snapshot. Do not compare last session against a
+	// newly accepted rep target as though the lifter had already missed it.
+	Reviewed bool   `json:"reviewed,omitempty"`
+	Kind     string `json:"kind"`
+	RestSec  *int   `json:"restSec,omitempty"`
 }
 
 type routineExercise struct {
@@ -154,7 +157,7 @@ func (r request) writeRoutineExercises(id uuid.UUID, exercises []routineExercise
 			if target.RestSec != nil && (*target.RestSec < 0 || *target.RestSec > 3600) {
 				return invalid("Use a rest time between 0 and 3600 seconds.")
 			}
-			if (target.Kind != "normal" && target.Kind != "warmup") || !target.validFor(trackingType, supportsSide, false) {
+			if target.Reviewed || (target.Kind != "normal" && target.Kind != "warmup") || !target.validFor(trackingType, supportsSide, false) {
 				return invalid("Check the planned measurements and set type for this exercise.")
 			}
 		}

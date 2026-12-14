@@ -146,3 +146,12 @@ func TestSelectedTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewedTargetsStaySessionScopedInBackups(t *testing.T) {
+	data := []byte(`{"kind":"normal","reviewed":true,"weightLb":20,"reps":12}`)
+	if !ValidBackupWorkoutTarget(data, "weight_reps", false) ||
+		ValidBackupSet(data, "weight_reps", false, false) ||
+		ValidBackupSet(data, "weight_reps", false, true) {
+		t.Fatal("reviewed targets belong only to the session snapshot")
+	}
+}

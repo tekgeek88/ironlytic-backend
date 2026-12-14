@@ -274,6 +274,7 @@ func selectedTargets(options []recommendation, selections []recommendationSelect
 			if !matchesSide(t, s.Side) {
 				continue
 			}
+			targets[i].Reviewed = true
 			if s.Action == "weight" {
 				targets[i].WeightLb = selection.WeightLb
 			} else {

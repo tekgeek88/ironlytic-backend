@@ -412,7 +412,7 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 		t := &b.PlannedSets[i]
 		x := exercises[t.sessionRef]
 		e := definitions[t.Slug]
-		if x == nil || !validID(t.ID) || t.Position <= 0 || !workout.ValidBackupSet(t.Prescription, e.Tracking, e.Side, false) {
+		if x == nil || !validID(t.ID) || t.Position <= 0 || !workout.ValidBackupWorkoutTarget(t.Prescription, e.Tracking, e.Side) {
 			return errors.New("A workout contains an invalid planned set.")
 		}
 		t.Prescription, err = canonicalJSON(t.Prescription)

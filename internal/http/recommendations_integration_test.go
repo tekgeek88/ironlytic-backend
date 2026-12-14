@@ -77,6 +77,7 @@ func TestReviewRoutineAdjustments(t *testing.T) {
 
 	type target struct {
 		ID, Side, Kind, CompletedSetID string
+		Reviewed                       bool
 		WeightLb                       float64
 		Reps, RepMin, RepMax           int
 	}
@@ -95,7 +96,7 @@ func TestReviewRoutineAdjustments(t *testing.T) {
 	}
 	request("PUT", path, start(22), owner, 200)
 	targets := detail()
-	if targets[0].Kind != "warmup" || targets[0].WeightLb != 5 || targets[0].Reps != 5 ||
+	if targets[0].Reviewed || !targets[1].Reviewed || !targets[2].Reviewed || targets[0].Kind != "warmup" || targets[0].WeightLb != 5 || targets[0].Reps != 5 ||
 		targets[1].Side != "left" || targets[1].WeightLb != 15 || targets[1].Reps != 10 || targets[1].RepMax != 0 ||
 		targets[2].Side != "right" || targets[2].WeightLb != 22 || targets[2].RepMin != 8 || targets[2].RepMax != 12 {
 		t.Fatalf("wrong session adjustments: %+v", targets)
@@ -112,7 +113,7 @@ func TestReviewRoutineAdjustments(t *testing.T) {
 	path = "/workouts/" + id()
 	request("PUT", path, fmt.Sprintf(`{"routineId":%q}`, routineID), owner, 200)
 	plain := detail()
-	if plain[1].WeightLb != 0 || plain[2].WeightLb != 0 || plain[1].Reps != 0 || plain[1].RepMax != 12 {
+	if plain[1].Reviewed || plain[2].Reviewed || plain[1].WeightLb != 0 || plain[2].WeightLb != 0 || plain[1].Reps != 0 || plain[1].RepMax != 12 {
 		t.Fatal("a normal start unexpectedly applied adjustments")
 	}
 }
