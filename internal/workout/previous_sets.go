@@ -18,7 +18,7 @@ const comparisonSQL = `(WITH previous AS (
 	), working_weights AS (
 		-- Match Statistics independently of the prescribed slots. A warm-up-only
 		-- visit or a shorter new routine must not hide the last working maximum.
-		SELECT DISTINCT ON (s.side) s.side,s.weight_lb
+		SELECT DISTINCT ON (s.side) s.side,s.weight_lb,w.id,w.local_day
 		FROM workouts w JOIN workout_sets s ON (s.owner_id,s.workout_id)=(w.owner_id,w.id)
 		WHERE w.owner_id=$1 AND w.id<>$2 AND w.ended_at<=cur.started_at
 			AND s.exercise_slug=x.exercise_slug AND s.kind='normal' AND s.weight_lb IS NOT NULL
@@ -44,6 +44,30 @@ const comparisonSQL = `(WITH previous AS (
 	SELECT jsonb_build_object('workoutId',p.id,'day',p.local_day,
 		'lastWorkingWeightLbBySide',COALESCE((
 			SELECT jsonb_object_agg(COALESCE(side,'unspecified'),weight_lb) FROM working_weights
+		),'{}'::jsonb),
+		-- A side's working session can predate the last visit. Preserve the
+		-- actual sets in log order, but don't let extras stand in for skipped
+		-- or reclassified working slots when deciding if the session is complete.
+		'lastWorkingSessionBySide',COALESCE((
+			SELECT jsonb_object_agg(COALESCE(w.side,'unspecified'),jsonb_build_object(
+				'day',w.local_day,
+				'complete',NOT EXISTS (
+					SELECT 1 FROM workout_targets t
+					LEFT JOIN workout_target_completions d
+						ON (d.owner_id,d.workout_id,d.exercise_slug,d.target_id)=(t.owner_id,t.workout_id,t.exercise_slug,t.id)
+					LEFT JOIN workout_sets s
+						ON (s.owner_id,s.workout_id,s.exercise_slug,s.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.set_id)
+					WHERE (t.owner_id,t.workout_id,t.exercise_slug)=($1,w.id,x.exercise_slug)
+						AND t.prescription->>'kind'='normal' AND t.prescription->>'side' IS NOT DISTINCT FROM w.side
+						AND (s.kind IS DISTINCT FROM 'normal' OR s.side IS DISTINCT FROM w.side)
+				),
+				'sets',(
+					SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+						'weightLb',s.weight_lb,'reps',s.reps,'side',s.side,'effort',s.effort)) ORDER BY s.position)
+					FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=($1,w.id,x.exercise_slug)
+						AND s.kind='normal' AND s.side IS NOT DISTINCT FROM w.side
+				)
+			)) FROM working_weights w
 		),'{}'::jsonb),
 		'byTargetId',COALESCE((
 		SELECT jsonb_object_agg(cur.target_id,jsonb_strip_nulls(jsonb_build_object(
