@@ -56,6 +56,11 @@ func (m measurements) validFor(trackingType string, supportsSide, requireActual 
 	}
 }
 
+// ValidEffort accepts an unrated set or one of the three optional ratings.
+func ValidEffort(effort *string) bool {
+	return effort == nil || *effort == "easy" || *effort == "just_right" || *effort == "hard"
+}
+
 // ValidBackupSet checks exported measurements against the same rules as the workout editor.
 func ValidBackupSet(data []byte, tracking string, supportsSide, actual bool) bool {
 	var t routineTarget

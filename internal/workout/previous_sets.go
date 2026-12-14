@@ -35,7 +35,7 @@ const comparisonSQL = `(WITH previous AS (
 	)
 	SELECT jsonb_build_object('workoutId',p.id,'day',p.local_day,'byTargetId',COALESCE((
 		SELECT jsonb_object_agg(cur.target_id,jsonb_strip_nulls(jsonb_build_object(
-			'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side)))
+			'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'effort',s.effort)))
 		FROM numbered cur JOIN numbered prior ON prior.workout_id=p.id
 			AND prior.kind=cur.kind AND prior.side IS NOT DISTINCT FROM cur.side AND prior.ordinal=cur.ordinal
 		JOIN workout_sets s ON (s.owner_id,s.workout_id,s.exercise_slug,s.id)=($1,prior.workout_id,x.exercise_slug,prior.set_id)

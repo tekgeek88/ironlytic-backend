@@ -42,6 +42,7 @@ type importWorkout struct {
 		}
 		Sets []struct {
 			ID, Kind, Note, TimedStartedAt, LoggedAt string
+			Effort                                   *string
 			WeightLb                                 float64
 			Reps                                     int
 			RestBeforeSec                            *int
@@ -76,7 +77,7 @@ func TestAccountImport(t *testing.T) {
 	sets := workoutPath + "/exercises/" + exercise.Slug + "/sets/"
 	request("PUT", sets+id(), fmt.Sprintf(`{"targetId":%q,"kind":"warmup","weightLb":10,"reps":5}`, planned[0].ID), source, 200)
 	timedSetID := id()
-	request("PUT", sets+timedSetID, fmt.Sprintf(`{"targetId":%q,"kind":"normal","weightLb":27.5,"reps":9,"note":"Increase next week"}`, planned[1].ID), source, 200)
+	request("PUT", sets+timedSetID, fmt.Sprintf(`{"targetId":%q,"kind":"normal","weightLb":27.5,"reps":9,"effort":"easy","note":"Increase next week"}`, planned[1].ID), source, 200)
 	seedLegacyWorkoutRow(t, pool, request("GET", "/auth/me", "", source, 200), `UPDATE workout_sets
 		SET timed_started_at=logged_at-interval '20 seconds', rest_before_sec=75
 		WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, workoutID, exercise.Slug, timedSetID)
@@ -84,6 +85,9 @@ func TestAccountImport(t *testing.T) {
 	original := workout(t, workoutPath, source)
 	if row := original.Exercises[0].Sets[1]; row.TimedStartedAt == "" || row.LoggedAt == "" || row.RestBeforeSec == nil {
 		t.Fatal("source fixture lacks per-set timing")
+	}
+	if row := original.Exercises[0].Sets[1]; row.Effort == nil || *row.Effort != "easy" || row.Note != "Increase next week" || original.Exercises[0].Sets[0].Effort != nil {
+		t.Fatal("source fixture must have an unrated warm-up and a rated working set with a note")
 	}
 
 	export := func(who *http.Cookie) string { return request("GET", "/account/export", "", who, 200).Body.String() }
@@ -143,7 +147,7 @@ func TestAccountImport(t *testing.T) {
 			if private.Targets[i].CompletedSetID != row.ID || row.ID == "" {
 				t.Fatalf("set %d lost its planned target", i)
 			}
-			want.ID = row.ID // Compare the measurements and timing, independent of destination IDs.
+			want.ID = row.ID // Compare measurements, feedback and timing independently of destination IDs.
 			if !reflect.DeepEqual(row, want) {
 				t.Fatalf("set %d changed: got %+v, want %+v", i, row, want)
 			}
@@ -180,8 +184,15 @@ func TestAccountImport(t *testing.T) {
 				t.Fatalf("repeat %s: %+v", endpoint, again)
 			}
 		}
+		changedEffort := strings.Replace(backup, `"easy"`, `"hard"`, 1)
+		for endpoint, status := range map[string]int{preview: 200, apply: 409} {
+			report := importResponse[importReport](t, request("POST", endpoint, changedEffort, dst, status))
+			if len(report.Conflicts) == 0 {
+				t.Fatalf("%s ignored a changed effort rating", endpoint)
+			}
+		}
 		if !reflect.DeepEqual(after, snapshot(t, dst)) {
-			t.Fatal("repeat import changed training data")
+			t.Fatal("repeat or conflicting import changed training data")
 		}
 	})
 
@@ -296,6 +307,9 @@ func TestAccountImport(t *testing.T) {
 	t.Run("invalid backups cannot persist partial data", func(t *testing.T) {
 		dst := register("import-malformed@example.test")
 		before := snapshot(t, dst)
+		invalidEffort := strings.Replace(backup, `"easy"`, `"unrecognized"`, 1)
+		request("POST", preview, invalidEffort, dst, 400)
+		request("POST", apply, invalidEffort, dst, 400)
 		var document map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(backup), &document); err != nil {
 			t.Fatal(err)

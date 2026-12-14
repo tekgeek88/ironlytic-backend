@@ -2,6 +2,7 @@ package workout
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -270,6 +271,7 @@ type setInput struct {
 	measurements
 	Kind     string
 	Note     string
+	Effort   json.RawMessage `json:"effort"`
 	Revision int
 	TargetID string `json:"targetId"`
 }
@@ -282,6 +284,11 @@ func saveSet(c *gin.Context, r request) (any, error) {
 	}
 	if c.ShouldBindJSON(&in) != nil || (in.Kind != "normal" && in.Kind != "warmup") || len([]rune(in.Note)) > 1000 || in.Revision < 0 {
 		return nil, invalid("Check the set type, note and measurements.")
+	}
+	// Older clients omit effort on edits. Only an explicit null clears it.
+	var effort *string
+	if in.Effort != nil && (json.Unmarshal(in.Effort, &effort) != nil || !ValidEffort(effort)) {
+		return nil, invalid("Choose Easy, Just right or Hard, or clear the effort rating.")
 	}
 	open, err := r.lock()
 	if err != nil {
@@ -298,19 +305,21 @@ func saveSet(c *gin.Context, r request) (any, error) {
 	if !in.validFor(trackingType, supportsSide, true) {
 		return nil, invalid("Check the measurements for this exercise.")
 	}
-	args := []any{r.owner, r.id, r.slug, id, in.WeightLb, in.Reps, in.Kind, in.Note, in.DurationSec, in.DistanceM, in.Side}
+	args := []any{r.owner, r.id, r.slug, id, in.WeightLb, in.Reps, in.Kind, in.Note, in.DurationSec, in.DistanceM, in.Side, effort}
+	editArgs := append(args, in.Effort != nil)
 	var revision int
 	var same bool
 	err = r.tx.QueryRow(r.ctx, `SELECT revision,
         (weight_lb IS NOT DISTINCT FROM round($5::numeric,2) AND reps IS NOT DISTINCT FROM $6 AND kind=$7 AND note=$8
-        AND duration_sec IS NOT DISTINCT FROM $9 AND distance_m IS NOT DISTINCT FROM round($10::numeric,2) AND side IS NOT DISTINCT FROM $11)
-        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, args...).Scan(&revision, &same)
+        AND duration_sec IS NOT DISTINCT FROM $9 AND distance_m IS NOT DISTINCT FROM round($10::numeric,2) AND side IS NOT DISTINCT FROM $11
+        AND (NOT $13::boolean OR effort IS NOT DISTINCT FROM $12))
+        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, editArgs...).Scan(&revision, &same)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !open || in.Revision != 0 {
 			return nil, conflict("Reopen the workout to check this set.")
 		}
-		tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note,duration_sec,distance_m,side,tracking_type)
-            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE NOT EXISTS (
+		tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note,duration_sec,distance_m,side,effort,tracking_type)
+            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13 WHERE NOT EXISTS (
                 SELECT 1 FROM deleted_workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4
             )`, append(args, trackingType)...)
 		if err != nil {
@@ -338,8 +347,9 @@ func saveSet(c *gin.Context, r request) (any, error) {
 		if revision != in.Revision {
 			return nil, conflict("This set changed. Reload it before editing.")
 		}
-		err = r.tx.QueryRow(r.ctx, `UPDATE workout_sets SET weight_lb=$5,reps=$6,kind=$7,note=$8,duration_sec=$9,distance_m=$10,side=$11,revision=revision+1
-            WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, args...).Scan(&revision)
+		err = r.tx.QueryRow(r.ctx, `UPDATE workout_sets SET weight_lb=$5,reps=$6,kind=$7,note=$8,duration_sec=$9,distance_m=$10,side=$11,
+            effort=CASE WHEN $13::boolean THEN $12 ELSE effort END,revision=revision+1
+            WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, editArgs...).Scan(&revision)
 	}
 	return gin.H{"id": id.String(), "revision": revision}, err
 }

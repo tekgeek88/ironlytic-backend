@@ -35,6 +35,59 @@ func TestReadEmptyVersionTwoBackup(t *testing.T) {
 	}
 }
 
+func TestBackupSetEffort(t *testing.T) {
+	const exported = `{
+		"schemaVersion":2,"profile":{},"categories":null,"exercises":[],"routines":null,"routineExercises":[],
+		"workouts":[{"id":"11223344-1122-4433-aaaa-000000000001","title":"Workout A","started_at":"2025-01-02T09:00:00Z",
+			"ended_at":"2025-01-02T09:30:00Z","local_day":"2025-01-02","time_zone":"UTC"}],
+		"workoutExercises":[{"workout_id":"11223344-1122-4433-aaaa-000000000001","exercise_slug":"crunch","position":1}],
+		"plannedSets":null,
+		"sets":[{"workout_id":"11223344-1122-4433-aaaa-000000000001","exercise_slug":"crunch",
+			"id":"11223344-1122-4433-aaaa-000000000002","kind":"normal","tracking_type":"reps",
+			"reps":8,"note":"Slow descent","position":1,"revision":1}],
+		"completedTargets":null
+	}`
+	parse := func(extra string) (*backup, error) {
+		raw := strings.Replace(exported, `"reps":8`, `"reps":8`+extra, 1)
+		b, err := decodeBackup([]byte(raw))
+		if err != nil {
+			return nil, err
+		}
+		return b, b.assemble(nil, map[string]exercise{"crunch": {Slug: "crunch", Tracking: "reps"}})
+	}
+	old, err := parse("")
+	if err != nil || old.Sets[0].Effort != nil {
+		t.Fatalf("expected an unrated legacy set, got %v", err)
+	}
+	unrated, err := parse(`,"effort":null`)
+	if err != nil || !sameSession(old.Workouts[0], unrated.Workouts[0]) {
+		t.Fatalf("an omitted rating and null should match, got %v", err)
+	}
+	for _, rating := range []string{"easy", "just_right", "hard"} {
+		input := `,"effort":"` + rating + `"`
+		rated, err := parse(input)
+		if err != nil {
+			t.Fatalf("valid %q rating failed to import: %v", rating, err)
+		}
+		s := rated.Workouts[0].Exercises[0].Sets[0]
+		if s.Effort == nil || *s.Effort != rating || s.Note != "Slow descent" {
+			t.Fatalf("feedback changed during import: %+v", s)
+		}
+		if sameSession(old.Workouts[0], rated.Workouts[0]) {
+			t.Error("a newly rated set must differ from its unrated version")
+		}
+		repeat, err := parse(input)
+		if err != nil || !sameSession(rated.Workouts[0], repeat.Workouts[0]) {
+			t.Fatalf("a repeated %q rating should match, got %v", rating, err)
+		}
+	}
+	for _, bad := range []string{`""`, `"Hard"`, `"difficult"`, `"just right"`, `0`, `true`, `{}`, `[]`} {
+		if _, err := parse(`,"effort":` + bad); err == nil {
+			t.Errorf("expected an invalid backup for %s", bad)
+		}
+	}
+}
+
 func TestDistinctWorkoutsWithIdenticalStartAndContent(t *testing.T) {
 	owner := uuid.Must(uuid.NewV4())
 	start := time.Date(2026, 1, 2, 9, 0, 0, 0, time.UTC)
