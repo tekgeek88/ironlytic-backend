@@ -2,12 +2,15 @@ package workout
 
 import (
 	"encoding/json"
+	"errors"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gofrs/uuid/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/tekgeek88/ironlytic-backend/internal/exercisename"
 )
 
 const exerciseJSON = `jsonb_build_object(
@@ -55,7 +58,14 @@ func catalog(c *gin.Context, r request) (any, error) {
 			}
 		}
 	}
-	return r.readMany(sql, r.owner, c.Query("includeArchived") == "true", available, c.Query("substituteFor"))
+	rows, err := r.readMany(sql, r.owner, c.Query("includeArchived") == "true", available, c.Query("substituteFor"))
+	if err != nil {
+		return nil, err
+	}
+	if name := exercisename.Key(c.Query("name")); name != "" {
+		return filterExerciseNames(rows, name, "", false), nil
+	}
+	return rows, nil
 }
 
 func listCategories(c *gin.Context, r request) (any, error) {
@@ -79,7 +89,7 @@ func (r request) categoryDefinition(id string) (json.RawMessage, error) {
 	return result, err
 }
 
-// A client can retry a creation by sending the same requestId. Names are editable and may repeat.
+// A client can retry a creation by sending the same requestId.
 func (r request) catalogID(kind, requestID string) (string, error) {
 	if requestID == "" {
 		id, err := uuid.NewV4()
@@ -201,6 +211,15 @@ func createExercise(c *gin.Context, r request) (any, error) {
 	if err := r.lockCatalog(); err != nil {
 		return nil, err
 	}
+	// A successful request remains retryable even after a rename or archive.
+	if existing, err := r.exerciseDefinition(id); err == nil {
+		return existing, nil
+	} else if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if err := r.checkExerciseName(name, ""); err != nil {
+		return nil, err
+	}
 	_, err = r.tx.Exec(r.ctx, `INSERT INTO exercise_catalog(slug,name,category_id,tracking_type,load_label,supports_side,owner_id)
         SELECT $1,$2,c.id,$4,$5,$6,$7 FROM exercise_categories c
         WHERE c.id=$3 AND (c.owner_id IS NULL OR c.owner_id=$7) AND NOT c.archived ON CONFLICT (slug) DO NOTHING`,
@@ -229,6 +248,17 @@ func updateExercise(c *gin.Context, r request) (any, error) {
 	if err := r.lockCatalog(); err != nil {
 		return nil, err
 	}
+	// Resolve ownership before checking names so an inaccessible slug cannot
+	// reveal or be confused with another account's exercise.
+	var currentName string
+	if err := r.tx.QueryRow(r.ctx, "SELECT name FROM exercise_catalog WHERE slug=$1 AND owner_id=$2", r.slug, r.owner).Scan(&currentName); err != nil {
+		return nil, err
+	}
+	if in.Name != nil && exercisename.Key(*in.Name) != exercisename.Key(currentName) {
+		if err := r.checkExerciseName(*in.Name, r.slug); err != nil {
+			return nil, err
+		}
+	}
 	tag, err := r.tx.Exec(r.ctx, `UPDATE exercise_catalog e SET name=COALESCE($3,e.name),
         category_id=c.id, archived=COALESCE($5,e.archived)
         FROM exercise_categories c WHERE e.slug=$1 AND e.owner_id=$2
@@ -242,4 +272,45 @@ func updateExercise(c *gin.Context, r request) (any, error) {
 		return nil, pgx.ErrNoRows
 	}
 	return r.exerciseDefinition(r.slug)
+}
+
+// Keep comparison in Go so Unicode normalization is identical for creation,
+// suggestions and account import, independent of database collation.
+func filterExerciseNames(rows []json.RawMessage, key, exclude string, exact bool) []json.RawMessage {
+	result := []json.RawMessage{}
+	keys := map[string]string{}
+	for _, row := range rows {
+		var e struct{ Slug, Name string }
+		if json.Unmarshal(row, &e) != nil || e.Slug == exclude {
+			continue
+		}
+		candidate := exercisename.Key(e.Name)
+		if candidate == key || (!exact && strings.Contains(candidate, key)) {
+			result = append(result, row)
+			keys[string(row)] = candidate
+		}
+	}
+	sort.SliceStable(result, func(i, j int) bool { return keys[string(result[i])] == key && keys[string(result[j])] != key })
+	return result
+}
+
+type duplicateExercise struct{ matches []json.RawMessage }
+
+func (e duplicateExercise) Error() string {
+	return "An exercise with this name already exists. Use the existing exercise, or give your variation a distinct name."
+}
+
+func (r request) checkExerciseName(name, exclude string) error {
+	key := exercisename.Key(name)
+	if key == "" {
+		return invalid("Include a letter or number in the exercise name.")
+	}
+	rows, err := r.readMany("SELECT "+exerciseJSON+fromExercise+" WHERE e.owner_id IS NULL OR e.owner_id=$1 ORDER BY e.owner_id NULLS FIRST,e.name,e.slug", r.owner)
+	if err != nil {
+		return err
+	}
+	if matches := filterExerciseNames(rows, key, exclude, true); len(matches) > 0 {
+		return duplicateExercise{matches}
+	}
+	return nil
 }

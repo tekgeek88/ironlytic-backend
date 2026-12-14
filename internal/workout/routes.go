@@ -64,6 +64,11 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 				c.JSON(http.StatusOK, result)
 				return
 			}
+			var duplicate duplicateExercise
+			if errors.As(err, &duplicate) {
+				c.JSON(http.StatusConflict, gin.H{"error": gin.H{"code": "exercise_duplicate", "message": duplicate.Error()}, "matches": duplicate.matches})
+				return
+			}
 			p := problem{500, "workout_error", "The workout could not be saved or loaded. Please retry."}
 			if errors.Is(err, pgx.ErrNoRows) {
 				p = problem{404, "not_found", "Workout or exercise not found."}

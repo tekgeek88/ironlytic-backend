@@ -38,6 +38,22 @@ func importBackup(pool *pgxpool.Pool, preview bool) gin.HandlerFunc {
 			opts = pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 		}
 		ctx := c.Request.Context()
+		// The session lock is acquired before opening the serializable transaction,
+		// so its snapshot includes any create/rename that just released the same
+		// owner's transaction lock. Taking it inside the transaction could leave a
+		// stale snapshot after waiting. Preview is read-only and needs no lock.
+		var begin interface {
+			BeginTx(context.Context, pgx.TxOptions) (pgx.Tx, error)
+		} = pool
+		if !preview {
+			conn, release, lockErr := lockImportCatalog(ctx, pool, user.ID)
+			if lockErr != nil {
+				serverError(c, lockErr)
+				return
+			}
+			defer release()
+			begin = conn
+		}
 		var summary importSummary
 		var invalid error
 		// Re-read the destination and re-plan if a concurrent write won the race.
@@ -48,7 +64,7 @@ func importBackup(pool *pgxpool.Pool, preview bool) gin.HandlerFunc {
 			if invalid != nil {
 				break
 			}
-			err = pgx.BeginTxFunc(ctx, pool, opts, func(tx pgx.Tx) error {
+			err = pgx.BeginTxFunc(ctx, begin, opts, func(tx pgx.Tx) error {
 				if _, err := tx.Exec(ctx, "SELECT set_config('ironlytic.owner_id',$1,true)", user.ID.String()); err != nil {
 					return err
 				}
@@ -66,7 +82,7 @@ func importBackup(pool *pgxpool.Pool, preview bool) gin.HandlerFunc {
 				if err = dest.assemble(categories, exercises); err != nil {
 					return err
 				}
-				plan := makePlan(user.ID, src, dest)
+				plan := makePlan(user.ID, src, dest, exercises)
 				summary = plan.importSummary
 				if preview || len(plan.Conflicts) > 0 {
 					return nil
@@ -150,7 +166,7 @@ func sharedCatalog(ctx context.Context, tx pgx.Tx) (map[string]bool, map[string]
 	for _, id := range ids {
 		categories[id] = true
 	}
-	rows, err = tx.Query(ctx, "SELECT slug,tracking_type,supports_side FROM exercise_catalog WHERE owner_id IS NULL")
+	rows, err = tx.Query(ctx, "SELECT slug,name,tracking_type,supports_side FROM exercise_catalog WHERE owner_id IS NULL")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -158,7 +174,7 @@ func sharedCatalog(ctx context.Context, tx pgx.Tx) (map[string]bool, map[string]
 	exercises := map[string]exercise{}
 	for rows.Next() {
 		var e exercise
-		if err := rows.Scan(&e.Slug, &e.Tracking, &e.Side); err != nil {
+		if err := rows.Scan(&e.Slug, &e.Name, &e.Tracking, &e.Side); err != nil {
 			return nil, nil, err
 		}
 		exercises[e.Slug] = e
@@ -210,4 +226,33 @@ func (p *importPlan) save(ctx context.Context, tx pgx.Tx, owner uuid.UUID) error
 		return nil
 	}
 	return tx.SendBatch(ctx, &batch).Close()
+}
+
+// Use the same owner-specific key as workout.request.lockCatalog. Never return
+// a connection to the pool with a session lock still held, even on cancellation.
+func lockImportCatalog(ctx context.Context, pool *pgxpool.Pool, owner uuid.UUID) (*pgxpool.Conn, func(), error) {
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	discard := func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = conn.Hijack().Close(closeCtx)
+	}
+	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock(hashtextextended($1, 17))", owner.String()); err != nil {
+		discard()
+		return nil, nil, err
+	}
+	release := func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var unlocked bool
+		if err := conn.QueryRow(unlockCtx, "SELECT pg_advisory_unlock(hashtextextended($1, 17))", owner.String()).Scan(&unlocked); err != nil || !unlocked {
+			discard()
+			return
+		}
+		conn.Release()
+	}
+	return conn, release, nil
 }
