@@ -196,6 +196,23 @@ func start(c *gin.Context, r request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Repeat the actual results as editable targets, never as completed
+		// sets. Respect the displayed slot order and omit archived exercises.
+		_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_targets(owner_id,workout_id,exercise_slug,position,prescription)
+            SELECT s.owner_id,$2,s.exercise_slug,
+                row_number() OVER (PARTITION BY s.exercise_slug ORDER BY s.kind='warmup' DESC,t.position NULLS LAST,s.position),
+                jsonb_strip_nulls(jsonb_build_object('kind',s.kind,'weightLb',s.weight_lb,'reps',s.reps,
+                    'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side))
+            FROM workout_sets s
+            JOIN workout_exercises x ON (x.owner_id,x.workout_id,x.exercise_slug)=(s.owner_id,$2,s.exercise_slug)
+            LEFT JOIN workout_target_completions d ON (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=
+                (s.owner_id,s.workout_id,s.exercise_slug,s.id)
+            LEFT JOIN workout_targets t ON (t.owner_id,t.workout_id,t.exercise_slug,t.id)=
+                (d.owner_id,d.workout_id,d.exercise_slug,d.target_id)
+            WHERE s.owner_id=$1 AND s.workout_id=$3`, r.owner, r.id, source)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var id string
 	err = r.tx.QueryRow(r.ctx, `SELECT id::text FROM workouts WHERE owner_id=$1 AND (id=$2 OR ended_at IS NULL) ORDER BY (id=$2) DESC LIMIT 1`, r.owner, r.id).Scan(&id)
