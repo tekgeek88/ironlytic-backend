@@ -25,6 +25,7 @@ type constraints struct {
 type request struct {
 	Prompt           string      `json:"prompt"`
 	Example          bool        `json:"example"`
+	Days             int         `json:"days"`
 	Constraints      constraints `json:"constraints"`
 	TrainingRevision string      `json:"trainingRevision"`
 	preferences      workout.TrainingPreferences
@@ -67,6 +68,8 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool, cfg config.Config) {
 	api.GET("/options", s.options)
 	api.POST("/interpret", s.interpret)
 	api.POST("/draft", s.createDraft)
+	api.POST("/program", s.createProgram)
+	api.POST("/ask", s.ask)
 }
 func fail(c *gin.Context, status int, msg string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": "planner_error", "message": msg}})
@@ -91,7 +94,14 @@ func (s service) options(c *gin.Context) {
 		return
 	}
 	options := gin.H{"plannerUseHistory": user.PlannerUseHistory, "equipment": gear, "focuses": focuses, "live": s.model.key != "", "example": s.examples, "exampleRequest": exampleRequest}
-	if defaults := defaultsFor(prefs); defaults != nil {
+	defaults := defaultsFor(prefs)
+	if c.Query("program") == "true" && prefs.DaysPerWeek >= 2 {
+		if defaults == nil {
+			defaults = &trainingDefaults{Revision: prefs.Revision()}
+		}
+		defaults.DaysPerWeek = prefs.DaysPerWeek
+	}
+	if defaults != nil {
 		options["trainingDefaults"] = defaults
 	}
 	c.JSON(200, options)

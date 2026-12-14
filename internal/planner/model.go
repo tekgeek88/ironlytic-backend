@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-// The provider receives the request, constraints and shared choices. Opted-in
+// Planning sends the request, constraints and shared choices. Opted-in
 // planning can also include goal, experience and preferred public lifts.
+// History questions use separate, question-only input.
 type model struct {
 	key, name string
 	client    *http.Client
@@ -22,12 +23,16 @@ func newModel(key, name string) model {
 }
 
 func (m model) generate(ctx context.Context, instruction string, input, destination any) error {
+	return m.generateWithLimit(ctx, instruction, input, destination, 1200)
+}
+
+func (m model) generateWithLimit(ctx context.Context, instruction string, input, destination any, maxCompletionTokens int) error {
 	data, err := json.Marshal(input)
 	if err != nil {
 		return err
 	}
 	body, err := json.Marshal(map[string]any{
-		"model": m.name, "store": false, "max_completion_tokens": 1200,
+		"model": m.name, "store": false, "max_completion_tokens": maxCompletionTokens,
 		"response_format": map[string]string{"type": "json_object"},
 		"messages":        []map[string]string{{"role": "system", "content": instruction}, {"role": "user", "content": string(data)}},
 	})

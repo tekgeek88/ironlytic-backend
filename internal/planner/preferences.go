@@ -17,6 +17,7 @@ type trainingDefaults struct {
 	Revision       string   `json:"revision"`
 	Goal           string   `json:"goal,omitempty"`
 	Experience     string   `json:"experience,omitempty"`
+	DaysPerWeek    int      `json:"daysPerWeek,omitempty"`
 	Minutes        int      `json:"minutes,omitempty"`
 	Equipment      []string `json:"equipment,omitempty"`
 	PreferredCount int      `json:"preferredCount,omitempty"`
