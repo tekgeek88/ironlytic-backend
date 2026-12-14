@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"strings"
+	"unicode/utf8"
 )
 
 // API measurements are canonical; unit preferences only affect display and input.
@@ -56,7 +58,12 @@ func (m measurements) validFor(trackingType string, supportsSide, requireActual 
 	}
 }
 
-// ValidEffort accepts an unrated set or one of the three optional ratings.
+// ValidWorkoutReview validates optional end-of-workout feedback on save and import.
+func ValidWorkoutReview(effort *string, note string) bool {
+	return ValidEffort(effort) && utf8.RuneCountInString(note) <= 1000 && !strings.ContainsRune(note, 0)
+}
+
+// ValidEffort accepts an unrated set or workout or one of the three ratings.
 func ValidEffort(effort *string) bool {
 	return effort == nil || *effort == "easy" || *effort == "just_right" || *effort == "hard"
 }

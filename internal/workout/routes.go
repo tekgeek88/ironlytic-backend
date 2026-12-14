@@ -79,6 +79,8 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 		})
 	}
 	registerCatalog(route)
+	registerExerciseMerge(route)
+	registerAnalytics(route)
 	route("GET", "/routines", listRoutines)
 	route("PUT", "/routines/:routineId", createRoutine)
 	route("PUT", "/routines/:routineId/name", renameRoutine)
@@ -128,6 +130,11 @@ func start(c *gin.Context, r request) (any, error) {
 		return nil, invalid("Enter a valid workout date and name.")
 	}
 	in.Title = strings.TrimSpace(in.Title)
+	if in.RoutineID != "" || in.RepeatId != "" {
+		if err := r.lockCatalog(); err != nil {
+			return nil, err
+		}
+	}
 	var routineID *uuid.UUID
 	if in.RoutineID != "" {
 		id, err := uuid.FromString(in.RoutineID)
@@ -195,9 +202,17 @@ func start(c *gin.Context, r request) (any, error) {
 }
 
 func finish(c *gin.Context, r request) (any, error) {
-	var in struct{ EndedAt *time.Time }
+	var in struct {
+		EndedAt *time.Time
+		Effort  *string
+		Note    string
+	}
 	if c.ShouldBindJSON(&in) != nil {
 		return nil, invalid("Enter a valid end time.")
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	if !ValidWorkoutReview(in.Effort, in.Note) {
+		return nil, invalid("Check the optional rating and keep the note to 1,000 characters or fewer.")
 	}
 	open, err := r.lock()
 	if err != nil {
@@ -218,7 +233,7 @@ func finish(c *gin.Context, r request) (any, error) {
 		if end.After(time.Now().Add(time.Minute)) {
 			return nil, invalid("End time is in the future.")
 		}
-		tag, err := r.tx.Exec(r.ctx, "UPDATE workouts SET ended_at=$3 WHERE owner_id=$1 AND id=$2 AND started_at <= $3", r.owner, r.id, end)
+		tag, err := r.tx.Exec(r.ctx, "UPDATE workouts SET ended_at=$3,effort=$4,note=$5 WHERE owner_id=$1 AND id=$2 AND started_at <= $3", r.owner, r.id, end, in.Effort, in.Note)
 		if err != nil {
 			return nil, err
 		}
@@ -256,6 +271,9 @@ func discardEmpty(_ *gin.Context, r request) (any, error) {
 }
 
 func addExercise(_ *gin.Context, r request) (any, error) {
+	if err := r.lockCatalog(); err != nil {
+		return nil, err
+	}
 	open, err := r.lock()
 	if err != nil {
 		return nil, err
