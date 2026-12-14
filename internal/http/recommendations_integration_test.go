@@ -109,11 +109,52 @@ func TestReviewRoutineAdjustments(t *testing.T) {
 	if !slices.Equal(detail(), targets) {
 		t.Fatal("retry changed the session after preferences changed")
 	}
+	// A replacement inherits compatible measurements only. It has never
+	// been reviewed and must still be valid in an account backup.
+	view := importResponse[struct{ Exercises []struct{ Slot string } }](t, request("GET", path, "", owner, 200))
+	swap := fmt.Sprintf(`{"replacement":"seated-cable-row","slot":%q,"equipment":["cable row machine"]}`, view.Exercises[0].Slot)
+	request("PUT", path+"/exercises/one-arm-dumbbell-row/swap", swap, owner, 200)
+	for _, slot := range detail() {
+		if slot.Reviewed || slot.WeightLb != 0 {
+			t.Fatal("a substitute kept a reviewed target or original load")
+		}
+	}
+	backup := request("GET", "/account/export", "", owner, 200).Body.String()
+	request("POST", "/account/import/preview", backup, other, 200)
+	request("POST", "/account/import", backup, other, 200)
 	request("DELETE", path, "", owner, 200)
 	path = "/workouts/" + id()
 	request("PUT", path, fmt.Sprintf(`{"routineId":%q}`, routineID), owner, 200)
 	plain := detail()
 	if plain[1].Reviewed || plain[2].Reviewed || plain[1].WeightLb != 0 || plain[2].WeightLb != 0 || plain[1].Reps != 0 || plain[1].RepMax != 12 {
 		t.Fatal("a normal start unexpectedly applied adjustments")
+	}
+}
+
+func TestRepSuggestionsFollowPlannedOrder(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner := register("ordered-sets@example.test")
+	id := func() string { return uuid.Must(uuid.NewV4()).String() }
+	routine := id()
+	path := "/workouts/" + id()
+	request("PUT", "/routines/"+routine, `{"name":"Chest","exercises":[{"slug":"dumbbell-bench-press","targets":[
+		{"repMin":8,"repMax":12},{"repMin":8,"repMax":12}
+	]}]}`, owner, 200)
+	request("PUT", path, fmt.Sprintf(`{"routineId":%q,"startedAt":"2025-11-01T10:00:00Z"}`, routine), owner, 200)
+	body := importResponse[struct {
+		Exercises []struct{ Targets []struct{ ID string } }
+	}](t, request("GET", path, "", owner, 200))
+	slots := body.Exercises[0].Targets
+	for _, n := range []int{1, 0} {
+		set := fmt.Sprintf(`{"kind":"normal","effort":"easy","targetId":%q,"weightLb":20,"reps":%d}`, slots[n].ID, 12-n*4)
+		request("PUT", path+"/exercises/dumbbell-bench-press/sets/"+id(), set, owner, 200)
+	}
+	request("PUT", path+"/finish", `{"endedAt":"2025-11-01T10:30:00Z"}`, owner, 200)
+	review := importResponse[struct {
+		Recommendations []struct{ LastReps, NextReps []int }
+	}](t, request("GET", "/routines/"+routine+"/recommendations", "", owner, 200))
+	if len(review.Recommendations) != 1 || !slices.Equal(review.Recommendations[0].LastReps, []int{12, 8}) ||
+		!slices.Equal(review.Recommendations[0].NextReps, []int{12, 9}) {
+		t.Fatalf("recommendation followed tap order instead of planned positions: %+v", review)
 	}
 }

@@ -71,10 +71,10 @@ func swapExercise(c *gin.Context, r request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A load belongs to the original lift. Keep compatible targets and their
+	// A load and its review belong to the original lift. Keep compatible targets and their
 	// identities so that the lifter can immediately log the same planned set.
 	_, err = r.tx.Exec(r.ctx, `UPDATE workout_targets t SET exercise_slug=e.slug, prescription=
-        t.prescription - 'weightLb'
+        t.prescription - 'weightLb' - 'reviewed'
         - CASE WHEN e.supports_side THEN ARRAY[]::text[] ELSE ARRAY['side'] END
         - CASE WHEN e.tracking_type IN ('reps','weight_reps') THEN ARRAY['durationSec','distanceM']
                WHEN e.tracking_type='duration' THEN ARRAY['reps','repMin','repMax','distanceM']

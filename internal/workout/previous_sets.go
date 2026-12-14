@@ -37,8 +37,15 @@ const workingVisitsSQL = `visits AS (
 				),
 				'sets',(
 					SELECT jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
-						'weightLb',s.weight_lb,'reps',s.reps,'side',s.side,'effort',s.effort)) ORDER BY s.position)
-					FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=($1,w.id,x.exercise_slug)
+						'weightLb',s.weight_lb,'reps',s.reps,'side',s.side,'effort',s.effort)) ORDER BY t.position NULLS LAST,s.position)
+					-- Compare planned sets by slot, even when logged out of order.
+					-- Extras follow in logging order.
+					FROM workout_sets s
+					LEFT JOIN workout_target_completions d
+						ON (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=(s.owner_id,s.workout_id,s.exercise_slug,s.id)
+					LEFT JOIN workout_targets t
+						ON (t.owner_id,t.workout_id,t.exercise_slug,t.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.target_id)
+					WHERE (s.owner_id,s.workout_id,s.exercise_slug)=($1,w.id,x.exercise_slug)
 						AND s.kind='normal' AND s.side IS NOT DISTINCT FROM w.side
 				)
 			) AS session_data
