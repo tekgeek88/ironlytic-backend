@@ -113,8 +113,6 @@ func workoutPreviousSets(_ *gin.Context, r request) (any, error) {
 		SELECT jsonb_object_agg(x.exercise_slug, ` + comparisonSQL + `)
 		FROM workout_exercises x
 		WHERE (x.owner_id,x.workout_id)=(cur.owner_id,cur.id)
-			AND EXISTS (SELECT 1 FROM workout_targets t
-				WHERE (t.owner_id,t.workout_id,t.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug))
 	), '{}'::jsonb) FROM workouts cur WHERE cur.owner_id=$1 AND cur.id=$2`
 	var data json.RawMessage
 	err := r.tx.QueryRow(r.ctx, sql, r.owner, r.id).Scan(&data)
