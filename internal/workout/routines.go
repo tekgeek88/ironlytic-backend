@@ -29,11 +29,16 @@ type routineInput struct {
 	Exercises       []routineExercise `json:"exercises"`
 }
 
+// Older clients could link warm-ups to working targets. Show those targets
+// as pending immediately, even before the next write repairs the old link.
 const exerciseTargetsJSON = `jsonb_build_object('targets',COALESCE((
 	SELECT jsonb_agg(t.prescription || jsonb_build_object('id',t.id,'completedSetId',done.set_id) ORDER BY t.position)
 	FROM workout_targets t
 	LEFT JOIN workout_target_completions done ON
 		(done.owner_id,done.workout_id,done.exercise_slug,done.target_id)=(t.owner_id,t.workout_id,t.exercise_slug,t.id)
+		AND NOT (t.prescription->>'kind'='normal' AND EXISTS (
+			SELECT 1 FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug,s.id)=
+				(done.owner_id,done.workout_id,done.exercise_slug,done.set_id) AND s.kind='warmup'))
 	WHERE (t.owner_id,t.workout_id,t.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
 ),'[]'::jsonb))`
 
@@ -242,19 +247,57 @@ func (r request) startRoutine(id uuid.UUID, created bool) (any, error) {
 	return gin.H{"id": r.id}, err
 }
 
+// A changed set is still recorded, but a warm-up can't take the place
+// of a working target. Only clear links for the current workout and lift.
+func (r request) releaseWarmupSlots() error {
+	_, err := r.tx.Exec(r.ctx, `DELETE FROM workout_target_completions d
+		USING workout_sets s, workout_targets t
+		WHERE (d.owner_id,d.workout_id,d.exercise_slug)=($1,$2,$3)
+			AND (s.owner_id,s.workout_id,s.exercise_slug,s.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.set_id)
+			AND (t.owner_id,t.workout_id,t.exercise_slug,t.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.target_id)
+			AND s.kind='warmup' AND t.prescription->>'kind'='normal'`, r.owner, r.id, r.slug)
+	return err
+}
+
+// When an extra warm-up is corrected back to normal, use the first pending
+// working target on this side, without overwriting an existing completion.
+func (r request) restoreWorkingSlot(set uuid.UUID, side *string) error {
+	_, err := r.tx.Exec(r.ctx, `INSERT INTO workout_target_completions(owner_id,workout_id,exercise_slug,target_id,set_id)
+		SELECT t.owner_id,t.workout_id,t.exercise_slug,t.id,$4 FROM workout_targets t
+		WHERE (t.owner_id,t.workout_id,t.exercise_slug)=($1,$2,$3)
+			AND t.prescription->>'kind'='normal' AND t.prescription->>'side' IS NOT DISTINCT FROM $5
+			AND NOT EXISTS (SELECT 1 FROM workout_target_completions d
+				WHERE (d.owner_id,d.workout_id,d.exercise_slug,d.target_id)=(t.owner_id,t.workout_id,t.exercise_slug,t.id))
+		ORDER BY t.position LIMIT 1 ON CONFLICT DO NOTHING`, r.owner, r.id, r.slug, set, side)
+	return err
+}
+
 // The caller holds the workout lock and has inserted the actual set in this transaction.
-func (r request) bindTarget(target string, set uuid.UUID) error {
-	if target == "" {
-		return nil
-	}
+func (r request) bindTarget(target string, set uuid.UUID, kind string) error {
 	targetID, err := uuid.FromString(target)
 	if err != nil {
 		return invalid("Invalid planned set ID.")
 	}
-	tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_target_completions(owner_id,workout_id,exercise_slug,target_id,set_id)
+	if kind == "warmup" {
+		// Cached clients may send the original working target after switching
+		// the entry to warm-up. Validate the target but leave it open.
+		var working bool
+		err = r.tx.QueryRow(r.ctx, `SELECT prescription->>'kind'='normal' FROM workout_targets
+			WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, r.owner, r.id, r.slug, targetID).Scan(&working)
+		if err != nil || working {
+			return err
+		}
+	}
+	// Repair old mismatches only on a conflict. The usual working set
+	// still needs a single insert and never replaces another working set.
+	tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_target_completions AS d(owner_id,workout_id,exercise_slug,target_id,set_id)
 		SELECT owner_id,workout_id,exercise_slug,id,$5 FROM workout_targets
 		WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4
-		ON CONFLICT DO NOTHING`, r.owner, r.id, r.slug, targetID, set)
+		ON CONFLICT (owner_id,workout_id,exercise_slug,target_id) DO UPDATE SET set_id=EXCLUDED.set_id
+		WHERE EXISTS (SELECT FROM workout_sets s, workout_targets t
+			WHERE (s.owner_id,s.workout_id,s.exercise_slug,s.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.set_id)
+				AND (t.owner_id,t.workout_id,t.exercise_slug,t.id)=(d.owner_id,d.workout_id,d.exercise_slug,d.target_id)
+				AND s.kind='warmup' AND t.prescription->>'kind'='normal')`, r.owner, r.id, r.slug, targetID, set)
 	if err != nil {
 		return err
 	}
@@ -264,18 +307,17 @@ func (r request) bindTarget(target string, set uuid.UUID) error {
 	return nil
 }
 
-func (r request) checkSetTarget(target string, set uuid.UUID) error {
-	if target == "" {
-		return nil
-	}
+func (r request) checkSetTarget(target string, set uuid.UUID, retryWarmup bool) error {
 	targetID, err := uuid.FromString(target)
 	if err != nil {
 		return invalid("Invalid planned set ID.")
 	}
 	var matches bool
-	err = r.tx.QueryRow(r.ctx, `SELECT EXISTS (SELECT 1 FROM workout_target_completions
-		WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND target_id=$4 AND set_id=$5)`,
-		r.owner, r.id, r.slug, targetID, set).Scan(&matches)
+	err = r.tx.QueryRow(r.ctx, `SELECT EXISTS (SELECT 1 FROM workout_targets t
+		LEFT JOIN workout_target_completions d ON (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=($1,$2,$3,$5)
+		WHERE (t.owner_id,t.workout_id,t.exercise_slug,t.id)=($1,$2,$3,$4)
+			AND (d.target_id=t.id OR ($6 AND d.target_id IS NULL AND t.prescription->>'kind'='normal')))`,
+		r.owner, r.id, r.slug, targetID, set, retryWarmup).Scan(&matches)
 	if err != nil {
 		return err
 	}
