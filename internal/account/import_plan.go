@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gofrs/uuid/v5"
+	"github.com/tekgeek88/ironlytic-backend/internal/exercisename"
 )
 
 type importCounts struct {
@@ -36,8 +37,12 @@ func nameKey(name string) string { return strings.ToLower(strings.TrimSpace(name
 
 // Prefer identity for retries after the destination has been edited or renamed.
 // Only match by name when it unambiguously identifies an equivalent definition.
-func matchEntity[T any](sourceID, importID, name, kind string, byID map[string]*T, byName map[string][]*T, same func(*T) bool, p *importPlan) (*T, bool) {
-	candidates := byName[nameKey(name)]
+func matchEntity[T any](sourceID, importID, name, kind string, byID map[string]*T, byName map[string][]*T, same func(*T) bool, p *importPlan, lookupKeys ...string) (*T, bool) {
+	key := nameKey(name)
+	if len(lookupKeys) > 0 {
+		key = lookupKeys[0]
+	}
+	candidates := byName[key]
 	for _, id := range []string{sourceID, importID} {
 		if dest := byID[id]; dest != nil {
 			equal := same(dest)
@@ -71,7 +76,7 @@ func byIdentity[T any](rows []T, id, name func(T) string) (map[string]*T, map[st
 	}
 	return ids, names
 }
-func makePlan(owner uuid.UUID, src, dst *backup) *importPlan {
+func makePlan(owner uuid.UUID, src, dst *backup, shared ...map[string]exercise) *importPlan {
 	p := &importPlan{importSummary: importSummary{Conflicts: []string{}}}
 	mappedCategories := map[string]string{}
 	usedCategories := map[string]bool{}
@@ -99,14 +104,33 @@ func makePlan(owner uuid.UUID, src, dst *backup) *importPlan {
 	}
 	mappedExercises := map[string]string{}
 	usedExercises := map[string]bool{}
-	exs, exNames := byIdentity(dst.Exercises, func(e exercise) string { return e.Slug }, func(e exercise) string { return e.Name })
+	exs, _ := byIdentity(dst.Exercises, func(e exercise) string { return e.Slug }, func(e exercise) string { return e.Name })
+	exNames := map[string][]*exercise{}
+	for i := range dst.Exercises {
+		e := &dst.Exercises[i]
+		exNames[exercisename.Key(e.Name)] = append(exNames[exercisename.Key(e.Name)], e)
+	}
+	sharedNames := map[string]bool{}
+	for _, catalog := range shared {
+		for _, e := range catalog {
+			sharedNames[exercisename.Key(e.Name)] = true
+		}
+	}
+	newNames := map[string]bool{}
 	for _, e := range src.Exercises {
 		source := e.Slug
 		id := "private-" + uuid.NewV5(owner, "import/exercise/"+source).String()
 		if category, ok := mappedCategories[e.Category]; ok {
 			e.Category = category
 		}
-		found, equal := matchEntity(source, id, e.Name, "Exercise", exs, exNames, func(d *exercise) bool { copy := e; copy.Slug = d.Slug; return copy == *d }, p)
+		key := exercisename.Key(e.Name)
+		// Identity preserves retries of legacy exports. A new definition cannot
+		// recreate a shared exercise or another entry from the same backup.
+		if exs[source] == nil && exs[id] == nil && (key == "" || sharedNames[key] || newNames[key]) {
+			p.Conflicts = append(p.Conflicts, fmt.Sprintf("Exercise %q has a potential duplicate. Use its existing identifier or give a genuinely different variation a distinct name before importing.", e.Name))
+			continue
+		}
+		found, equal := matchEntity(source, id, e.Name, "Exercise", exs, exNames, func(d *exercise) bool { copy := e; copy.Slug = d.Slug; return copy == *d }, p, key)
 		if found != nil {
 			if usedExercises[found.Slug] {
 				equal = false
@@ -119,6 +143,7 @@ func makePlan(owner uuid.UUID, src, dst *backup) *importPlan {
 			}
 			continue
 		}
+		newNames[key] = true
 		e.Slug = id
 		mappedExercises[source] = id
 		p.exercises = append(p.exercises, e)

@@ -261,7 +261,10 @@ func TestAccountImport(t *testing.T) {
 		definition := `{"name":"Custom curl","categoryId":"biceps","trackingType":"weight_reps"}`
 		slugs := make([]string, 2)
 		for i := range slugs {
-			slugs[i] = importResponse[struct{ Slug string }](t, request("POST", "/exercises", definition, src, 200)).Slug
+			// Model a pre-protection export without bypassing the new API guard.
+			body := fmt.Sprintf(`{"name":"Legacy curl %d","categoryId":"biceps","trackingType":"weight_reps"}`, i)
+			slugs[i] = importResponse[struct{ Slug string }](t, request("POST", "/exercises", body, src, 200)).Slug
+			seedLegacyWorkoutRow(t, pool, request("GET", "/auth/me", "", src, 200), "UPDATE exercise_catalog SET name='Custom curl' WHERE owner_id=$1 AND slug=$2", slugs[i])
 		}
 		// Same display name, independent definitions, both referenced in a single routine.
 		request("PUT", "/routines/"+id(), fmt.Sprintf(`{"name":"Both curls","exercises":[{"slug":%q,"targets":[{"reps":3}]},{"slug":%q,"targets":[{"reps":8}]}]}`, slugs[0], slugs[1]), src, 200)
@@ -269,18 +272,23 @@ func TestAccountImport(t *testing.T) {
 			request("POST", "/categories", `{"name":"Cable work"}`, src, 200)
 		}
 		// A third exercise shares the name but has a different tracking type.
-		request("POST", "/exercises", `{"name":"Custom curl","categoryId":"biceps","trackingType":"reps"}`, src, 200)
+		third := importResponse[struct{ Slug string }](t, request("POST", "/exercises", `{"name":"Legacy unweighted curl","categoryId":"biceps","trackingType":"reps"}`, src, 200))
+		seedLegacyWorkoutRow(t, pool, request("GET", "/auth/me", "", src, 200), "UPDATE exercise_catalog SET name='Custom curl' WHERE owner_id=$1 AND slug=$2", third.Slug)
 		fresh := register("import-names-fresh@example.test")
 		data := export(src)
 		counts := importCounts{Categories: 2, Exercises: 3, Routines: 1}
-		added := importResponse[importReport](t, request("POST", apply, data, fresh, 200))
-		repeat := importResponse[importReport](t, request("POST", apply, data, fresh, 200))
-		if added.Added != counts || repeat.Skipped != counts || repeat.Added != (importCounts{}) || len(repeat.Conflicts) > 0 {
-			t.Fatalf("distinct private records must survive a round trip: %+v then %+v", added, repeat)
+		beforeFresh := snapshot(t, fresh)
+		conflict := importResponse[importReport](t, request("POST", apply, data, fresh, 409))
+		if len(conflict.Conflicts) == 0 || !reflect.DeepEqual(beforeFresh, snapshot(t, fresh)) {
+			t.Fatal("fresh imports must report duplicate names without partial changes")
+		}
+		repeat := importResponse[importReport](t, request("POST", apply, data, src, 200))
+		if repeat.Skipped != counts || repeat.Added != (importCounts{}) || len(repeat.Conflicts) > 0 {
+			t.Fatalf("legacy identities must survive a same-account round trip: %+v", repeat)
 		}
 		plans := importResponse[struct {
 			Routines []struct{ Exercises []struct{ Slug string } }
-		}](t, request("GET", "/routines", "", fresh, 200))
+		}](t, request("GET", "/routines", "", src, 200))
 		if len(plans.Routines) != 1 || len(plans.Routines[0].Exercises) != 2 || plans.Routines[0].Exercises[0].Slug == plans.Routines[0].Exercises[1].Slug {
 			t.Fatalf("routine exercises collapsed during import: %+v", plans)
 		}
