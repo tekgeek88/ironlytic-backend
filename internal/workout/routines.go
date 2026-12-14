@@ -76,6 +76,10 @@ func createRoutine(c *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	fingerprint := sha256.Sum256(intent)
+	// Serialize assignments with exercise merges before locking any workouts.
+	if err = r.lockCatalog(); err != nil {
+		return nil, err
+	}
 	if in.SourceWorkoutID != "" {
 		source, err := uuid.FromString(in.SourceWorkoutID)
 		if err != nil || len(in.Exercises) != 0 {
@@ -290,6 +294,9 @@ func updateRoutine(c *gin.Context, r request) (any, error) {
 	if err != nil || c.ShouldBindJSON(&in) != nil || in.UpdateID == uuid.Nil || in.SourceWorkoutID == uuid.Nil || in.Revision < 1 {
 		return nil, invalid("Select a finished workout and the routine to update.")
 	}
+	if err = r.lockCatalog(); err != nil {
+		return nil, err
+	}
 	var revision int
 	var retried bool
 	err = r.tx.QueryRow(r.ctx, `SELECT rt.revision,rt.last_update_id IS NOT DISTINCT FROM $4
@@ -338,6 +345,9 @@ func editRoutinePlan(c *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	updateID := uuid.NewV5(id, string(intent))
+	if err = r.lockCatalog(); err != nil {
+		return nil, err
+	}
 	var revision int
 	var retried bool
 	err = r.tx.QueryRow(r.ctx, `SELECT revision,last_update_id IS NOT DISTINCT FROM $3
