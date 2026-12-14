@@ -108,21 +108,9 @@ func createRoutine(c *gin.Context, r request) (any, error) {
 	if err = validateRoutineName(in.Name); err != nil {
 		return nil, err
 	}
-	inserted, err := r.tx.Exec(r.ctx, `INSERT INTO routines(owner_id,id,name,create_fingerprint)
-		VALUES ($1,$2,$3,$4) ON CONFLICT (owner_id,id) DO NOTHING`, r.owner, id, in.Name, fingerprint[:])
-	if err != nil {
-		return nil, routineNameError(err)
-	}
-	if inserted.RowsAffected() == 0 {
-		var same bool
-		err := r.tx.QueryRow(r.ctx, "SELECT create_fingerprint=$3 FROM routines WHERE owner_id=$1 AND id=$2", r.owner, id, fingerprint[:]).Scan(&same)
-		if err != nil {
-			return nil, err
-		}
-		if !same {
-			return nil, conflict("A different routine was already saved with this ID.")
-		}
-		return gin.H{"id": id}, nil
+	inserted, err := r.insertRoutine(id, in.Name, fingerprint)
+	if err != nil || !inserted {
+		return gin.H{"id": id}, err
 	}
 	if in.SourceWorkoutID != "" {
 		err = r.copyPerformedRoutine(id, in.SourceWorkoutID, false)
@@ -130,6 +118,24 @@ func createRoutine(c *gin.Context, r request) (any, error) {
 		err = r.writeRoutineExercises(id, in.Exercises)
 	}
 	return gin.H{"id": id}, err
+}
+
+// A matching retry acknowledges the original creation without replacing later edits.
+func (r request) insertRoutine(id uuid.UUID, name string, fingerprint [sha256.Size]byte) (bool, error) {
+	inserted, err := r.tx.Exec(r.ctx, `INSERT INTO routines(owner_id,id,name,create_fingerprint)
+		VALUES ($1,$2,$3,$4) ON CONFLICT (owner_id,id) DO NOTHING`, r.owner, id, name, fingerprint[:])
+	if err != nil {
+		return false, routineNameError(err)
+	}
+	if inserted.RowsAffected() == 1 {
+		return true, nil
+	}
+	var same bool
+	err = r.tx.QueryRow(r.ctx, "SELECT create_fingerprint=$3 FROM routines WHERE owner_id=$1 AND id=$2 FOR UPDATE", r.owner, id, fingerprint[:]).Scan(&same)
+	if err == nil && !same {
+		return false, conflict("A different routine was already saved with this ID.")
+	}
+	return false, err
 }
 
 func (r request) writeRoutineExercises(id uuid.UUID, exercises []routineExercise) error {
