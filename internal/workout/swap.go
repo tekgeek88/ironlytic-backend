@@ -18,6 +18,9 @@ func swapExercise(c *gin.Context, r request) (any, error) {
 	if err != nil || position < 1 {
 		return nil, invalid("Select a workout exercise.")
 	}
+	if err := r.lockCatalog(); err != nil {
+		return nil, err
+	}
 	open, err := r.lock()
 	if err != nil {
 		return nil, err

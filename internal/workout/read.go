@@ -28,7 +28,7 @@ func list(_ *gin.Context, r request) (any, error) {
 func detail(_ *gin.Context, r request) (any, error) {
 	const sql = "SELECT " + summaryJSON + ` || jsonb_build_object(
         'sourceRoutine',(SELECT jsonb_build_object('id',rt.id,'name',rt.name,'revision',rt.revision) FROM routines rt WHERE (rt.owner_id,rt.id)=(w.owner_id,w.routine_id)),
-        'timer',null,
+        'effort',w.effort,'note',w.note,'timer',null,
         'exercises',COALESCE((
         SELECT jsonb_agg(` + exerciseJSON + ` || ` + exerciseTargetsJSON + ` || jsonb_build_object('slot',x.position::text,'sets',COALESCE((
             SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'effort',s.effort,'revision',s.revision,
@@ -45,7 +45,11 @@ func detail(_ *gin.Context, r request) (any, error) {
 	return data, err
 }
 
-func history(_ *gin.Context, r request) (any, error) {
+func history(c *gin.Context, r request) (any, error) {
+	side := c.Query("side")
+	if side != "" && side != "left" && side != "right" {
+		return nil, invalid("Choose the left or right side.")
+	}
 	exercise, err := r.exerciseDefinition(r.slug)
 	if err != nil {
 		return nil, err
@@ -60,10 +64,11 @@ func history(_ *gin.Context, r request) (any, error) {
             JOIN workouts w ON (w.owner_id,w.id)=(s.owner_id,s.workout_id)
             JOIN exercise_catalog e ON e.slug=s.exercise_slug
             WHERE w.owner_id=$1 AND s.exercise_slug=$2 AND w.ended_at IS NOT NULL AND s.kind='normal'
+              AND ($3::text='' OR s.side=$3)
             WINDOW session AS (PARTITION BY w.id)
         )
         SELECT jsonb_build_object('workoutId',id,'setId',set_id,'title',title,'day',local_day,'weightLb',weight_lb,'reps',reps,
             'durationSec',seconds,'distanceM',meters,'side',side)
-        FROM working WHERE rank=1 ORDER BY started_at,id,weight_lb DESC`, r.owner, r.slug)
+        FROM working WHERE rank=1 ORDER BY started_at,id,weight_lb DESC`, r.owner, r.slug, side)
 	return gin.H{"exercise": exercise, "points": points}, err
 }

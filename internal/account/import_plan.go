@@ -14,11 +14,12 @@ import (
 )
 
 type importCounts struct {
-	Categories int `json:"categories"`
-	Exercises  int `json:"exercises"`
-	Routines   int `json:"routines"`
-	Workouts   int `json:"workouts"`
-	Sets       int `json:"sets"`
+	Preferences int `json:"exercisePreferences"`
+	Categories  int `json:"categories"`
+	Exercises   int `json:"exercises"`
+	Routines    int `json:"routines"`
+	Workouts    int `json:"workouts"`
+	Sets        int `json:"sets"`
 }
 type importSummary struct {
 	Added     importCounts `json:"added"`
@@ -26,6 +27,7 @@ type importSummary struct {
 	Conflicts []string     `json:"conflicts"`
 }
 type importPlan struct {
+	preferences []exercisePreference
 	importSummary
 	categories []category
 	exercises  []exercise
@@ -120,6 +122,10 @@ func makePlan(owner uuid.UUID, src, dst *backup, shared ...map[string]exercise) 
 	for _, e := range src.Exercises {
 		source := e.Slug
 		id := "private-" + uuid.NewV5(owner, "import/exercise/"+source).String()
+		if dst.mergedExercises[source] || dst.mergedExercises[id] {
+			p.Conflicts = append(p.Conflicts, fmt.Sprintf("Exercise %q has already been merged. Use an export made after the merge.", e.Name))
+			continue
+		}
 		if category, ok := mappedCategories[e.Category]; ok {
 			e.Category = category
 		}
@@ -154,6 +160,23 @@ func makePlan(owner uuid.UUID, src, dst *backup, shared ...map[string]exercise) 
 			return s
 		}
 		return slug
+	}
+	preferences := make(map[string]exercisePreference, len(dst.Preferences))
+	for _, pref := range dst.Preferences {
+		preferences[pref.Slug] = pref
+	}
+	for _, pref := range src.Preferences {
+		pref.Slug = resolveSlug(pref.Slug)
+		if existing, ok := preferences[pref.Slug]; ok {
+			if existing.Favorite != pref.Favorite || !slices.Equal(existing.Aliases, pref.Aliases) {
+				p.conflict("Exercise preferences for", pref.Slug)
+			} else {
+				p.Skipped.Preferences++
+			}
+			continue
+		}
+		p.preferences = append(p.preferences, pref)
+		p.Added.Preferences++
 	}
 	routines, rtNames := byIdentity(dst.Routines, func(r routine) string { return r.ID }, func(r routine) string { return r.Name })
 	routineIDs := map[string]string{}
@@ -234,7 +257,7 @@ func makePlan(owner uuid.UUID, src, dst *backup, shared ...map[string]exercise) 
 }
 
 func sameSession(a, b session) bool {
-	if a.Title != b.Title || a.Day != b.Day || a.Zone != b.Zone || !a.Started.Equal(b.Started) || !reflect.DeepEqual(a.Ended, b.Ended) || !reflect.DeepEqual(a.Routine, b.Routine) {
+	if a.Note != b.Note || !reflect.DeepEqual(a.Effort, b.Effort) || a.Title != b.Title || a.Day != b.Day || a.Zone != b.Zone || !a.Started.Equal(b.Started) || !reflect.DeepEqual(a.Ended, b.Ended) || !reflect.DeepEqual(a.Routine, b.Routine) {
 		return false
 	}
 	return slices.EqualFunc(a.Exercises, b.Exercises, func(x, y *sessionExercise) bool {

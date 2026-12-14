@@ -19,7 +19,12 @@ func TestPlannerTargetsUseOnlyComparableCompletedWorkingSets(t *testing.T) {
 		Day, WorkoutID string
 		WeightLb       *float64
 		Reps, Sets     int
-		Sources        []struct {
+		LastSets       []struct {
+			ID           string
+			WeightLb     float64
+			Number, Reps int
+		}
+		Sources []struct {
 			ID     string
 			Number int
 		}
@@ -43,6 +48,7 @@ func TestPlannerTargetsUseOnlyComparableCompletedWorkingSets(t *testing.T) {
 	}
 	add(slugPath, "warmup", 10, 12)
 	ids := []string{add(slugPath, "normal", 20, 12), add(slugPath, "normal", 20, 12), add(slugPath, "normal", 20, 12)}
+	last := add(slugPath, "normal", 25, 9)
 	if decode(call("GET", enabled, "", owner, 200).Body.Bytes()) != nil {
 		t.Fatal("unfinished session used")
 	}
@@ -58,6 +64,9 @@ func TestPlannerTargetsUseOnlyComparableCompletedWorkingSets(t *testing.T) {
 	got := decode(call("GET", enabled, "", owner, 200).Body.Bytes())
 	if got == nil || got.WeightLb == nil || *got.WeightLb != 20 || got.Reps != 12 || got.Sets != 3 || len(got.Sources) != 3 || got.Day == "" || "/workouts/"+got.WorkoutID != path {
 		t.Fatalf("untraceable target: %+v", got)
+	}
+	if len(got.LastSets) != 4 || got.LastSets[0].ID != ids[0] || got.LastSets[3].ID != last || got.LastSets[3].WeightLb != 25 || got.LastSets[3].Reps != 9 || got.LastSets[3].Number != 4 {
+		t.Fatalf("ordered working results should include varied weights and reps only: %+v", got.LastSets)
 	}
 	for i, s := range got.Sources {
 		if s.ID != ids[i] || s.Number != i+1 {

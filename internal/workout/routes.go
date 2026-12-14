@@ -79,6 +79,8 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 		})
 	}
 	registerCatalog(route)
+	registerExerciseMerge(route)
+	registerAnalytics(route)
 	route("GET", "/routines", listRoutines)
 	route("PUT", "/routines/:routineId", createRoutine)
 	route("PUT", "/routines/:routineId/name", renameRoutine)
@@ -103,6 +105,7 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 	route("GET", "/workouts/:workoutId/previous-sets", workoutPreviousSets)
 	route("GET", "/workouts/:workoutId/exercises/:slug/previous-sets", previousSets)
 	route("DELETE", "/workouts/:workoutId", discardEmpty)
+	route("PUT", "/workouts/:workoutId/discard", discardActive)
 	route("PUT", "/workouts/:workoutId/finish", finish)
 	route("PUT", "/workouts/:workoutId/exercises/:slug", addExercise)
 	route("PUT", "/workouts/:workoutId/exercises/:slug/swap", swapExercise)
@@ -128,6 +131,11 @@ func start(c *gin.Context, r request) (any, error) {
 		return nil, invalid("Enter a valid workout date and name.")
 	}
 	in.Title = strings.TrimSpace(in.Title)
+	if in.RoutineID != "" || in.RepeatId != "" {
+		if err := r.lockCatalog(); err != nil {
+			return nil, err
+		}
+	}
 	var routineID *uuid.UUID
 	if in.RoutineID != "" {
 		id, err := uuid.FromString(in.RoutineID)
@@ -188,6 +196,23 @@ func start(c *gin.Context, r request) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Repeat the actual results as editable targets, never as completed
+		// sets. Respect the displayed slot order and omit archived exercises.
+		_, err = r.tx.Exec(r.ctx, `INSERT INTO workout_targets(owner_id,workout_id,exercise_slug,position,prescription)
+            SELECT s.owner_id,$2,s.exercise_slug,
+                row_number() OVER (PARTITION BY s.exercise_slug ORDER BY s.kind='warmup' DESC,t.position NULLS LAST,s.position),
+                jsonb_strip_nulls(jsonb_build_object('kind',s.kind,'weightLb',s.weight_lb,'reps',s.reps,
+                    'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side))
+            FROM workout_sets s
+            JOIN workout_exercises x ON (x.owner_id,x.workout_id,x.exercise_slug)=(s.owner_id,$2,s.exercise_slug)
+            LEFT JOIN workout_target_completions d ON (d.owner_id,d.workout_id,d.exercise_slug,d.set_id)=
+                (s.owner_id,s.workout_id,s.exercise_slug,s.id)
+            LEFT JOIN workout_targets t ON (t.owner_id,t.workout_id,t.exercise_slug,t.id)=
+                (d.owner_id,d.workout_id,d.exercise_slug,d.target_id)
+            WHERE s.owner_id=$1 AND s.workout_id=$3`, r.owner, r.id, source)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var id string
 	err = r.tx.QueryRow(r.ctx, `SELECT id::text FROM workouts WHERE owner_id=$1 AND (id=$2 OR ended_at IS NULL) ORDER BY (id=$2) DESC LIMIT 1`, r.owner, r.id).Scan(&id)
@@ -195,9 +220,17 @@ func start(c *gin.Context, r request) (any, error) {
 }
 
 func finish(c *gin.Context, r request) (any, error) {
-	var in struct{ EndedAt *time.Time }
+	var in struct {
+		EndedAt *time.Time
+		Effort  *string
+		Note    string
+	}
 	if c.ShouldBindJSON(&in) != nil {
 		return nil, invalid("Enter a valid end time.")
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	if !ValidWorkoutReview(in.Effort, in.Note) {
+		return nil, invalid("Check the optional rating and keep the note to 1,000 characters or fewer.")
 	}
 	open, err := r.lock()
 	if err != nil {
@@ -218,7 +251,7 @@ func finish(c *gin.Context, r request) (any, error) {
 		if end.After(time.Now().Add(time.Minute)) {
 			return nil, invalid("End time is in the future.")
 		}
-		tag, err := r.tx.Exec(r.ctx, "UPDATE workouts SET ended_at=$3 WHERE owner_id=$1 AND id=$2 AND started_at <= $3", r.owner, r.id, end)
+		tag, err := r.tx.Exec(r.ctx, "UPDATE workouts SET ended_at=$3,effort=$4,note=$5 WHERE owner_id=$1 AND id=$2 AND started_at <= $3", r.owner, r.id, end, in.Effort, in.Note)
 		if err != nil {
 			return nil, err
 		}
@@ -237,6 +270,22 @@ func (r request) empty() (bool, error) {
 
 // Only unused drafts can be discarded by this endpoint.
 func discardEmpty(_ *gin.Context, r request) (any, error) {
+	return r.discard(0)
+}
+
+func discardActive(c *gin.Context, r request) (any, error) {
+	var in struct {
+		ExpectedSetCount *int `json:"expectedSetCount"`
+	}
+	if c.ShouldBindJSON(&in) != nil || in.ExpectedSetCount == nil || *in.ExpectedSetCount < 0 {
+		return nil, invalid("Confirm how many sets to discard.")
+	}
+	return r.discard(*in.ExpectedSetCount)
+}
+
+func (r request) discard(expected int) (any, error) {
+	// All set writes and finish acquire this same workout lock. Count only
+	// after acquiring it so another device's newer set can't be discarded.
 	open, err := r.lock()
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gin.H{"id": r.id}, nil
@@ -244,18 +293,21 @@ func discardEmpty(_ *gin.Context, r request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	empty, err := r.empty()
-	if err != nil {
-		return nil, err
+	if !open {
+		return nil, conflict("This workout is finished.")
 	}
-	if !open || !empty {
-		return nil, conflict("Only an empty active workout can be discarded.")
+	tag, err := r.tx.Exec(r.ctx, `DELETE FROM workouts WHERE owner_id=$1 AND id=$2 AND ended_at IS NULL
+		AND (SELECT count(*) FROM workout_sets WHERE owner_id=$1 AND workout_id=$2)=$3`, r.owner, r.id, expected)
+	if err == nil && tag.RowsAffected() == 0 {
+		return nil, conflict("The set count changed. Refresh the workout before discarding it.")
 	}
-	_, err = r.tx.Exec(r.ctx, "DELETE FROM workouts WHERE owner_id=$1 AND id=$2", r.owner, r.id)
 	return gin.H{"id": r.id}, err
 }
 
 func addExercise(_ *gin.Context, r request) (any, error) {
+	if err := r.lockCatalog(); err != nil {
+		return nil, err
+	}
 	open, err := r.lock()
 	if err != nil {
 		return nil, err
@@ -274,11 +326,12 @@ func addExercise(_ *gin.Context, r request) (any, error) {
 
 type setInput struct {
 	measurements
-	Kind     string
-	Note     string
-	Effort   json.RawMessage `json:"effort"`
-	Revision int
-	TargetID string `json:"targetId"`
+	Kind          string
+	Note          string
+	Effort        json.RawMessage `json:"effort"`
+	Revision      int
+	TargetID      string `json:"targetId"`
+	AddToFinished bool   `json:"addToFinished"`
 }
 
 func saveSet(c *gin.Context, r request) (any, error) {
@@ -290,6 +343,9 @@ func saveSet(c *gin.Context, r request) (any, error) {
 	if c.ShouldBindJSON(&in) != nil || (in.Kind != "normal" && in.Kind != "warmup") || len([]rune(in.Note)) > 1000 || in.Revision < 0 {
 		return nil, invalid("Check the set type, note and measurements.")
 	}
+	if in.AddToFinished && (in.Revision != 0 || in.TargetID != "") {
+		return nil, invalid("Add a missed set as a new extra set.")
+	}
 	// Older clients omit effort on edits. Only an explicit null clears it.
 	var effort *string
 	if in.Effort != nil && (json.Unmarshal(in.Effort, &effort) != nil || !ValidEffort(effort)) {
@@ -298,6 +354,9 @@ func saveSet(c *gin.Context, r request) (any, error) {
 	open, err := r.lock()
 	if err != nil {
 		return nil, err
+	}
+	if open && in.AddToFinished {
+		return nil, conflict("This workout is still active.")
 	}
 	var trackingType string
 	var supportsSide bool
@@ -314,13 +373,14 @@ func saveSet(c *gin.Context, r request) (any, error) {
 	editArgs := append(args, in.Effort != nil)
 	var revision int
 	var same bool
-	err = r.tx.QueryRow(r.ctx, `SELECT revision,
+	var oldKind string
+	err = r.tx.QueryRow(r.ctx, `SELECT revision,kind,
         (weight_lb IS NOT DISTINCT FROM round($5::numeric,2) AND reps IS NOT DISTINCT FROM $6 AND kind=$7 AND note=$8
         AND duration_sec IS NOT DISTINCT FROM $9 AND distance_m IS NOT DISTINCT FROM round($10::numeric,2) AND side IS NOT DISTINCT FROM $11
         AND (NOT $13::boolean OR effort IS NOT DISTINCT FROM $12))
-        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, editArgs...).Scan(&revision, &same)
+        FROM workout_sets WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4`, editArgs...).Scan(&revision, &oldKind, &same)
 	if errors.Is(err, pgx.ErrNoRows) {
-		if !open || in.Revision != 0 {
+		if (!open && !in.AddToFinished) || in.Revision != 0 {
 			return nil, conflict("Reopen the workout to check this set.")
 		}
 		tag, err := r.tx.Exec(r.ctx, `INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind,note,duration_sec,distance_m,side,effort,tracking_type)
@@ -334,7 +394,7 @@ func saveSet(c *gin.Context, r request) (any, error) {
 			return nil, conflict("This set was deleted. Reload the workout before logging another set.")
 		}
 		if in.TargetID != "" {
-			if err := r.bindTarget(in.TargetID, id); err != nil {
+			if err := r.bindTarget(in.TargetID, id, in.Kind); err != nil {
 				return nil, err
 			}
 		}
@@ -344,7 +404,7 @@ func saveSet(c *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	if in.TargetID != "" {
-		if err := r.checkSetTarget(in.TargetID, id); err != nil {
+		if err := r.checkSetTarget(in.TargetID, id, same && in.Kind == "warmup"); err != nil {
 			return nil, err
 		}
 	}
@@ -355,6 +415,11 @@ func saveSet(c *gin.Context, r request) (any, error) {
 		err = r.tx.QueryRow(r.ctx, `UPDATE workout_sets SET weight_lb=$5,reps=$6,kind=$7,note=$8,duration_sec=$9,distance_m=$10,side=$11,
             effort=CASE WHEN $13::boolean THEN $12 ELSE effort END,revision=revision+1
             WHERE owner_id=$1 AND workout_id=$2 AND exercise_slug=$3 AND id=$4 RETURNING revision`, editArgs...).Scan(&revision)
+		if err == nil && oldKind != in.Kind {
+			if err = r.releaseWarmupSlots(); err == nil && open && in.Kind == "normal" {
+				err = r.restoreWorkingSlot(id, in.Side)
+			}
+		}
 	}
 	return gin.H{"id": id.String(), "revision": revision}, err
 }

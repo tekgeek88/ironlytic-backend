@@ -57,13 +57,13 @@ func CheckRuntimeRole(ctx context.Context, pool *pgxpool.Pool) error {
         AND NOT has_database_privilege(current_database(),'CREATE'),
         NOT has_table_privilege('users','DELETE')
         AND has_column_privilege('users','deleted_at','UPDATE')
-        AND (SELECT count(*)=14 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
+        AND (SELECT count(*)=15 AND bool_and(c.relrowsecurity AND c.relforcerowsecurity AND c.relowner<>r.oid
               AND has_table_privilege(c.oid,'SELECT') AND NOT has_table_privilege(c.oid,'TRUNCATE')
               AND NOT has_table_privilege(c.oid,'TRIGGER'))
          FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
          WHERE n.nspname=current_schema() AND c.relkind='r' AND c.relname IN (
              'users','sessions','password_resets','workouts','workout_exercises','workout_sets','deleted_workout_sets',
-             'exercise_categories','exercise_catalog','routines','routine_exercises','workout_targets','workout_target_completions','workout_set_timers'))
+             'exercise_categories','exercise_catalog','exercise_preferences','routines','routine_exercises','workout_targets','workout_target_completions','workout_set_timers'))
         FROM pg_roles r WHERE r.rolname=current_user`).Scan(&restricted, &protected)
 	if err != nil {
 		return fmt.Errorf("verify PostgreSQL runtime role: %w", err)

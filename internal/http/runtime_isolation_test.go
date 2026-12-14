@@ -30,6 +30,7 @@ func TestRuntimeDatabaseEnforcesIsolation(t *testing.T) {
 				"INSERT INTO workout_sets(owner_id,workout_id,exercise_slug,id,weight_lb,reps,kind) VALUES($1,$1,$1::uuid::text,$1,25,8,'normal')",
 				"INSERT INTO deleted_workout_sets(owner_id,workout_id,exercise_slug,id) VALUES($1,$1,$1::uuid::text,gen_random_uuid())",
 				"INSERT INTO workout_targets(owner_id,workout_id,exercise_slug,id,position,prescription) VALUES($1,$1,$1::uuid::text,$1,1,'{}')",
+				"INSERT INTO exercise_preferences(owner_id,exercise_slug,favorite) VALUES($1,$1::uuid::text,true)",
 				"INSERT INTO workout_set_timers(owner_id,workout_id,exercise_slug,set_id,kind) VALUES($1,$1,$1::uuid::text,$1,'normal')",
 				"INSERT INTO workout_target_completions(owner_id,workout_id,exercise_slug,target_id,set_id) VALUES($1,$1,$1::uuid::text,$1,$1)",
 			} {
@@ -45,7 +46,7 @@ func TestRuntimeDatabaseEnforcesIsolation(t *testing.T) {
 	}
 
 	err := db.WithScope(ctx, pool, "ironlytic.owner_id", a.String(), func(tx pgx.Tx) error {
-		tables := map[string]string{"users": "id", "sessions": "user_id", "exercise_categories": "owner_id", "exercise_catalog": "owner_id",
+		tables := map[string]string{"users": "id", "sessions": "user_id", "exercise_categories": "owner_id", "exercise_catalog": "owner_id", "exercise_preferences": "owner_id",
 			"workouts": "owner_id", "workout_exercises": "owner_id", "workout_sets": "owner_id", "deleted_workout_sets": "owner_id",
 			"routines": "owner_id", "routine_exercises": "owner_id", "workout_targets": "owner_id", "workout_set_timers": "owner_id", "workout_target_completions": "owner_id"}
 		for table, column := range tables {
@@ -90,6 +91,7 @@ func TestRuntimeDatabaseEnforcesIsolation(t *testing.T) {
 		{"42501", "INSERT INTO workouts(owner_id,id,title,started_at,local_day) VALUES($1,gen_random_uuid(),'Outside',now(),current_date)", []any{b}},
 		{"23503", "INSERT INTO routine_exercises(owner_id,routine_id,exercise_slug,position,targets) VALUES($1,$1,$2,2,'[]')", []any{a, b.String()}},
 		{"23503", "INSERT INTO workout_exercises(owner_id,workout_id,exercise_slug) VALUES($1,$1,$2)", []any{a, b.String()}},
+		{"23503", "INSERT INTO exercise_preferences(owner_id,exercise_slug) VALUES($1,$2)", []any{a, b.String()}},
 		{"23503", "INSERT INTO exercise_catalog(owner_id,slug,name,category_id,load_label) VALUES($1,'bad','bad',$2,'lb')", []any{a, b.String()}},
 		{"42501", "UPDATE sessions SET user_id=$1", []any{b}},
 		{"42501", "TRUNCATE workouts CASCADE", nil},

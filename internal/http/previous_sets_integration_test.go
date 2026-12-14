@@ -124,7 +124,7 @@ func TestPreviousSetsByTarget(t *testing.T) {
 	request("GET", current+"/previous-sets", "", nil, 401)
 	var empty map[string]comparison
 	decode(request("GET", adhoc+"/previous-sets", "", owner, 200), &empty)
-	if empty == nil || len(empty) != 0 {
+	if len(empty) != 1 || !reflect.DeepEqual(empty["hammer-curl"], previous(adhoc, "hammer-curl")) {
 		t.Fatalf("unexpected ad hoc comparisons: %+v", empty)
 	}
 	request("GET", current+"/exercises/hammer-curl/previous-sets", "", other, 404)
@@ -179,5 +179,82 @@ func TestStartingWeightsAcrossRoutines(t *testing.T) {
 	}
 	if sides := batch["one-arm-dumbbell-row"].LastWorkingWeightLbBySide; !reflect.DeepEqual(sides, map[string]float64{"left": 15, "right": 25}) {
 		t.Fatalf("starting weights crossed sides: %+v", sides)
+	}
+}
+
+func TestScratchAndRepeatWorkoutValues(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner := register("repeating@example.test")
+	id := func() string { return uuid.Must(uuid.NewV4()).String() }
+	firstID := id()
+	first := "/workouts/" + firstID
+	slug := "dumbbell-reverse-fly"
+	for day, path := range []string{first, "/workouts/" + id(), "/workouts/" + id()} {
+		request("PUT", path, fmt.Sprintf(`{"startedAt":"2025-02-0%dT08:00:00Z"}`, day+1), owner, 200)
+		request("PUT", path+"/exercises/"+slug, "{}", owner, 200)
+		if day == 2 {
+			var history map[string]struct {
+				LastWorkingWeightLbBySide                              map[string]float64
+				LastWorkingSessionBySide, PreviousWorkingSessionBySide map[string]struct {
+					Complete bool
+					Sets     []struct {
+						Reps   int
+						Effort string
+					}
+				}
+			}
+			if err := json.Unmarshal(request("GET", path+"/previous-sets", "", owner, 200).Body.Bytes(), &history); err != nil {
+				t.Fatal(err)
+			}
+			h := history[slug]
+			recent, older := h.LastWorkingSessionBySide["unspecified"], h.PreviousWorkingSessionBySide["unspecified"]
+			if h.LastWorkingWeightLbBySide["unspecified"] != 15 || !recent.Complete || !older.Complete ||
+				len(recent.Sets) != 2 || len(older.Sets) != 2 || older.Sets[1].Reps != 9 || recent.Sets[0].Effort != "easy" {
+				t.Fatalf("scratch history lost sessions: %+v", h)
+			}
+			request("DELETE", path, "", owner, 200)
+			break
+		}
+		for _, set := range []string{
+			`{"kind":"normal","weightLb":10,"reps":12,"effort":"easy","note":"do not repeat"}`,
+			`{"kind":"warmup","weightLb":5,"reps":6}`,
+			fmt.Sprintf(`{"kind":"normal","weightLb":%d,"reps":9}`, 14+day),
+		} {
+			request("PUT", path+"/exercises/"+slug+"/sets/"+id(), set, owner, 200)
+		}
+		request("PUT", path+"/finish", fmt.Sprintf(`{"endedAt":"2025-02-0%dT08:15:00Z"}`, day+1), owner, 200)
+	}
+	repeat := "/workouts/" + id()
+	for range 2 {
+		request("PUT", repeat, fmt.Sprintf(`{"repeatId":%q}`, firstID), owner, 200)
+	}
+	var fresh struct {
+		SetCount  int
+		Exercises []struct {
+			Sets    []json.RawMessage
+			Targets []struct {
+				ID, Kind                     string
+				WeightLb                     float64
+				Reps                         int
+				Note, Effort, CompletedSetID *string
+			}
+		}
+	}
+	if err := json.Unmarshal(request("GET", repeat, "", owner, 200).Body.Bytes(), &fresh); err != nil {
+		t.Fatal(err)
+	}
+	if fresh.SetCount != 0 || len(fresh.Exercises) != 1 || len(fresh.Exercises[0].Sets) != 0 {
+		t.Fatalf("copied actual sets: %+v", fresh)
+	}
+	targets := fresh.Exercises[0].Targets
+	if len(targets) != 3 || targets[0].Kind != "warmup" || targets[0].WeightLb != 5 || targets[0].Reps != 6 ||
+		targets[1].Kind != "normal" || targets[1].WeightLb != 10 || targets[1].Reps != 12 ||
+		targets[2].WeightLb != 14 || targets[2].Reps != 9 {
+		t.Fatalf("wrong repeated targets: %+v", targets)
+	}
+	for _, target := range targets {
+		if target.ID == "" || target.CompletedSetID != nil || target.Note != nil || target.Effort != nil {
+			t.Fatalf("copied feedback or completion: %+v", target)
+		}
 	}
 }
