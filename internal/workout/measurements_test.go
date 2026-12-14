@@ -38,6 +38,22 @@ func TestRepTargetValidation(t *testing.T) {
 	}
 }
 
+func TestValidEffort(t *testing.T) {
+	if !ValidEffort(nil) {
+		t.Fatal("a set can be unrated")
+	}
+	for _, value := range []string{"easy", "just_right", "hard"} {
+		if !ValidEffort(&value) {
+			t.Errorf("rejected valid effort %q", value)
+		}
+	}
+	for _, value := range []string{"", "Easy", "just right", "medium", " hard", "hard "} {
+		if ValidEffort(&value) {
+			t.Errorf("accepted invalid effort %q", value)
+		}
+	}
+}
+
 func TestLegacyRoutineRetryEncoding(t *testing.T) {
 	// Routine creation uses the encoded intent to recognize an identical retry.
 	const previous = `{"name":"Curls","sourceWorkoutId":"","exercises":[{"slug":"hammer-curl","targets":[{"weightLb":20,"reps":8,"kind":"normal"}]}]}`

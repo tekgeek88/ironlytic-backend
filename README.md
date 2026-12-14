@@ -26,6 +26,12 @@ psql -X -v ON_ERROR_STOP=1 -v schema=public -v runtime=ironlytic_app -f scripts/
 
 The login must have no elevated flags, role memberships, ownership of application tables, or permission to create objects in the application schema or database. In older databases where PUBLIC can create objects in the application schema, remove that grant as part of provisioning a dedicated schema. The startup check rejects unsafe credentials and schemas missing forced row policies. Account scopes are set by trusted API code per transaction. End users and AI tools should only use authenticated API operations.
 
+## Set feedback
+
+After migration `000016_set_effort`, set writes accept an optional `effort` of `"easy"`, `"just_right"` or `"hard"` alongside `note`. Pass `null` to clear a rating. Omitting the field leaves a new set unrated and preserves an existing rating on a correction.
+
+Workout detail returns the rating or `null`. Previous-set comparisons include the rating when present. Schema version 2 account exports preserve the rating, and older backups without this field still import.
+
 ## Verify with PostgreSQL
 
 Point `IRONLYTIC_TEST_DATABASE_URL` at a disposable PostgreSQL 16 database with an administrator login/password that can create temporary test roles, schemas and the pgcrypto extension. Install Python 3 and psql for the test provisioning helper. Then run `go test ./... -count=1`. Integration tests create isolated schemas, initialize them with the migration login, connect as new restricted API logins, verify database-level ownership boundaries, and exercise registration, ownership checks, recording sets, retries, corrections, finished-session progress and repetition. The existing CI test job supplies a PostgreSQL service automatically.

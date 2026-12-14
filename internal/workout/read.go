@@ -31,7 +31,7 @@ func detail(_ *gin.Context, r request) (any, error) {
         'timer',null,
         'exercises',COALESCE((
         SELECT jsonb_agg(` + exerciseJSON + ` || ` + exerciseTargetsJSON + ` || jsonb_build_object('slot',x.position::text,'sets',COALESCE((
-            SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'revision',s.revision,
+            SELECT jsonb_agg(jsonb_build_object('id',s.id,'weightLb',s.weight_lb,'reps',s.reps,'durationSec',s.duration_sec,'distanceM',s.distance_m,'side',s.side,'kind',s.kind,'note',s.note,'effort',s.effort,'revision',s.revision,
                 'timedStartedAt',s.timed_started_at,'loggedAt',s.logged_at,'restBeforeSec',s.rest_before_sec) ORDER BY s.position)
             FROM workout_sets s WHERE (s.owner_id,s.workout_id,s.exercise_slug)=(x.owner_id,x.workout_id,x.exercise_slug)
         ),'[]'::jsonb)) ORDER BY x.position)

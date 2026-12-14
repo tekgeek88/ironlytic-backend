@@ -82,6 +82,7 @@ type plannedSet struct {
 type loggedSet struct {
 	sessionRef
 	ID, Kind, Note string
+	Effort         *string `json:"effort"`
 	Position       int64
 	Revision       int32
 	Weight         *float64 `json:"weight_lb"`
@@ -376,6 +377,9 @@ func (b *backup) assemble(sharedCategories map[string]bool, sharedExercises map[
 		if x == nil || !validID(s.ID) || s.Position <= 0 || s.Revision <= 0 || s.Tracking != e.Tracking || !storedDecimal(s.Weight) || !storedDecimal(s.Distance) || !storedInstant(s.Start) || !storedInstant(s.Logged) || utf8.RuneCountInString(s.Note) > 1000 || strings.ContainsRune(s.Note, 0) ||
 			s.Rest != nil && *s.Rest < 0 || s.Start != nil && (s.Logged == nil || s.Logged.Before(*s.Start)) {
 			return badBackup
+		}
+		if !workout.ValidEffort(s.Effort) {
+			return errors.New("A logged set contains an invalid effort rating.")
 		}
 		raw, _ := json.Marshal(map[string]any{"kind": s.Kind, "weightLb": s.Weight, "reps": s.Reps, "distanceM": s.Distance, "durationSec": s.Duration, "side": s.Side})
 		if !workout.ValidBackupSet(raw, e.Tracking, e.Side, true) {
