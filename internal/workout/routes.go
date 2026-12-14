@@ -79,10 +79,12 @@ func Register(group *gin.RouterGroup, db *pgxpool.Pool) {
 		})
 	}
 	registerCatalog(route)
+	registerTrainingPreferences(route)
 	registerExerciseMerge(route)
 	registerAnalytics(route)
 	route("GET", "/routines", listRoutines)
 	route("PUT", "/routines/:routineId", createRoutine)
+	route("GET", "/routines/:routineId/recommendations", routineRecommendations)
 	route("PUT", "/routines/:routineId/name", renameRoutine)
 	route("PUT", "/routines/:routineId/plan", editRoutinePlan)
 	route("PATCH", "/routines/:routineId", updateRoutine)
@@ -121,14 +123,18 @@ func (r request) lock() (bool, error) {
 
 func start(c *gin.Context, r request) (any, error) {
 	var in struct {
-		Title     string
-		StartedAt time.Time
-		TimeZone  string
-		RepeatId  string
-		RoutineID string
+		Title           string
+		StartedAt       time.Time
+		TimeZone        string
+		RepeatId        string
+		RoutineID       string
+		Recommendations []recommendationSelection
 	}
 	if c.ShouldBindJSON(&in) != nil {
 		return nil, invalid("Enter a valid workout date and name.")
+	}
+	if len(in.Recommendations) > 0 && (in.RoutineID == "" || len(in.Recommendations) > 300) {
+		return nil, invalid("Choose adjustments for a single routine.")
 	}
 	in.Title = strings.TrimSpace(in.Title)
 	if in.RoutineID != "" || in.RepeatId != "" {
@@ -177,7 +183,7 @@ func start(c *gin.Context, r request) (any, error) {
 		return nil, err
 	}
 	if routineID != nil {
-		return r.startRoutine(*routineID, created.RowsAffected() == 1)
+		return r.startRoutine(*routineID, created.RowsAffected() == 1, in.StartedAt, in.Recommendations)
 	}
 	if created.RowsAffected() == 1 && in.RepeatId != "" {
 		source, parseErr := uuid.FromString(in.RepeatId)

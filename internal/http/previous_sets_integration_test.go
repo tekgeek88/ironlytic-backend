@@ -258,3 +258,23 @@ func TestScratchAndRepeatWorkoutValues(t *testing.T) {
 		}
 	}
 }
+
+func TestPreviousSetsApplyOnlyRelevantTrainingPreferences(t *testing.T) {
+	request, register := newWorkoutTestAPI(t)
+	owner := register("progression-profile@example.test")
+	request("PUT", "/training-preferences", `{"goal":"strength","progression":"conservative","dumbbellIncrementLb":2.5,"avoidExercises":["hammer-curl"]}`, owner, 200)
+	path := "/workouts/" + uuid.Must(uuid.NewV4()).String()
+	request("PUT", path, "{}", owner, 200)
+	for _, slug := range []string{"hammer-curl", "side-plank"} {
+		request("PUT", path+"/exercises/"+slug, "{}", owner, 200)
+	}
+	var batch map[string]map[string]any
+	if err := json.Unmarshal(request("GET", path+"/previous-sets", "", owner, 200).Body.Bytes(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	curl, plank := batch["hammer-curl"], batch["side-plank"]
+	if curl["progression"] != "conservative" || curl["incrementLb"] != 2.5 || curl["avoidProgression"] != true ||
+		curl["goal"] != nil || plank["incrementLb"] != nil || plank["avoidProgression"] != nil {
+		t.Fatalf("unexpected training hints: %+v", batch)
+	}
+}

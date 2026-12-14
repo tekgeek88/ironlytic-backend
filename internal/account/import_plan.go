@@ -11,9 +11,11 @@ import (
 
 	"github.com/gofrs/uuid/v5"
 	"github.com/tekgeek88/ironlytic-backend/internal/exercisename"
+	"github.com/tekgeek88/ironlytic-backend/internal/workout"
 )
 
 type importCounts struct {
+	Training    int `json:"trainingPreferences"`
 	Preferences int `json:"exercisePreferences"`
 	Categories  int `json:"categories"`
 	Exercises   int `json:"exercises"`
@@ -27,6 +29,7 @@ type importSummary struct {
 	Conflicts []string     `json:"conflicts"`
 }
 type importPlan struct {
+	training    *workout.TrainingPreferences
 	preferences []exercisePreference
 	importSummary
 	categories []category
@@ -160,6 +163,28 @@ func makePlan(owner uuid.UUID, src, dst *backup, shared ...map[string]exercise) 
 			return s
 		}
 		return slug
+	}
+	if src.Training != nil {
+		prefs := *src.Training
+		remap := func(slugs []string) []string {
+			mapped := make([]string, len(slugs))
+			for i, slug := range slugs {
+				mapped[i] = resolveSlug(slug)
+			}
+			slices.Sort(mapped)
+			return mapped
+		}
+		prefs.PreferredExercises = remap(prefs.PreferredExercises)
+		prefs.AvoidExercises = remap(prefs.AvoidExercises)
+		switch {
+		case dst.Training == nil:
+			p.training = &prefs
+			p.Added.Training++
+		case dst.Training.Revision() == prefs.Revision():
+			p.Skipped.Training++
+		default:
+			p.Conflicts = append(p.Conflicts, "Training preferences differ from your saved preferences.")
+		}
 	}
 	preferences := make(map[string]exercisePreference, len(dst.Preferences))
 	for _, pref := range dst.Preferences {

@@ -78,8 +78,33 @@ jobs:
               -e "DATABASE_URL=postgres://ironlytic_production_owner:ci-owner@localhost:5432/ironlytic_production?sslmode=disable" \
               --entrypoint /usr/local/bin/migrate-and-grant ironlytic-migration-test
           done
+          # This disposable service contains only synthetic CI data. Exercise the
+          # foreign keys and owner policies as well as the empty schema on restore.
+          docker exec -i "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U workout_test -d ironlytic_production <<'SQL'
+          BEGIN;
+          INSERT INTO users (id,email,password_hash)
+            VALUES ('d31acd0d-51ec-4303-91b4-bb34a83aeeee','restore-check@example.test','disabled');
+          INSERT INTO training_preferences (owner_id,progression,dumbbell_increment_lb)
+            VALUES ('d31acd0d-51ec-4303-91b4-bb34a83aeeee','conservative',2.5);
+          INSERT INTO training_exercise_choices (owner_id,exercise_slug,avoid)
+            VALUES ('d31acd0d-51ec-4303-91b4-bb34a83aeeee','hammer-curl',true);
+          COMMIT;
+          SQL
           docker exec "$POSTGRES_CONTAINER" pg_dump -Fc -U workout_test ironlytic_production > "$RUNNER_TEMP/production-test.dump"
           docker exec "$POSTGRES_CONTAINER" createdb -U workout_test -O ironlytic_production_owner release_restore_check
           docker exec -i "$POSTGRES_CONTAINER" pg_restore --exit-on-error -U workout_test -d release_restore_check < "$RUNNER_TEMP/production-test.dump"
           docker exec "$POSTGRES_CONTAINER" psql -XAt -v ON_ERROR_STOP=1 -U workout_test -d release_restore_check \
             -c "SELECT NOT dirty AND EXISTS (SELECT FROM exercise_catalog WHERE slug='hammer-curl') AND has_table_privilege('ironlytic_production_app','workouts','INSERT') FROM schema_migrations" | grep -qx t
+          docker exec -i "$POSTGRES_CONTAINER" psql -XAtq -v ON_ERROR_STOP=1 -U workout_test -d release_restore_check <<'SQL' | grep -qx t
+          BEGIN;
+          SET LOCAL ROLE ironlytic_production_app;
+          SET LOCAL ironlytic.owner_id = 'd31acd0d-51ec-4303-91b4-bb34a83aeeee';
+          SELECT EXISTS (
+            SELECT FROM training_preferences p JOIN training_exercise_choices c USING (owner_id)
+            WHERE p.progression='conservative' AND p.dumbbell_increment_lb=2.5 AND c.exercise_slug='hammer-curl' AND c.avoid
+          ) AS present \gset
+          SET LOCAL ironlytic.owner_id = 'eca45629-0148-4c9b-a049-9a7cd51d98f2';
+          SELECT :'present'::boolean AND NOT EXISTS (SELECT FROM training_preferences)
+            AND NOT EXISTS (SELECT FROM training_exercise_choices);
+          ROLLBACK;
+          SQL

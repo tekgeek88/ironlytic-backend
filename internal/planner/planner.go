@@ -12,6 +12,7 @@ import (
 	"github.com/tekgeek88/ironlytic-backend/internal/config"
 	"github.com/tekgeek88/ironlytic-backend/internal/domain"
 	"github.com/tekgeek88/ironlytic-backend/internal/http/middleware"
+	"github.com/tekgeek88/ironlytic-backend/internal/workout"
 )
 
 const exampleRequest = "I have 30 minutes, dumbbells, and a bench. Build me an upper-body workout."
@@ -22,9 +23,11 @@ type constraints struct {
 	Equipment []string `json:"equipment"`
 }
 type request struct {
-	Prompt      string      `json:"prompt"`
-	Example     bool        `json:"example"`
-	Constraints constraints `json:"constraints"`
+	Prompt           string      `json:"prompt"`
+	Example          bool        `json:"example"`
+	Constraints      constraints `json:"constraints"`
+	TrainingRevision string      `json:"trainingRevision"`
+	preferences      workout.TrainingPreferences
 }
 type exercise struct {
 	TrackingType string `json:"trackingType"`
@@ -69,10 +72,7 @@ func fail(c *gin.Context, status int, msg string) {
 	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"code": "planner_error", "message": msg}})
 }
 func (s service) equipment(c *gin.Context) ([]string, error) {
-	rows, err := s.db.Query(c.Request.Context(), `SELECT DISTINCT item FROM exercise_catalog e
- CROSS JOIN LATERAL jsonb_array_elements(e.equipment_options) o(option)
- CROSS JOIN LATERAL jsonb_array_elements_text(o.option) i(item)
- WHERE e.owner_id IS NULL AND NOT e.archived ORDER BY item`)
+	rows, err := s.db.Query(c.Request.Context(), workout.PlannerEquipmentSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -85,7 +85,16 @@ func (s service) options(c *gin.Context) {
 		return
 	}
 	user := c.MustGet(middleware.CurrentUserKey).(*domain.User)
-	c.JSON(200, gin.H{"plannerUseHistory": user.PlannerUseHistory, "equipment": gear, "focuses": focuses, "live": s.model.key != "", "example": s.examples, "exampleRequest": exampleRequest})
+	prefs, err := s.preferences(c)
+	if err != nil {
+		fail(c, 500, "Could not load your training preferences.")
+		return
+	}
+	options := gin.H{"plannerUseHistory": user.PlannerUseHistory, "equipment": gear, "focuses": focuses, "live": s.model.key != "", "example": s.examples, "exampleRequest": exampleRequest}
+	if defaults := defaultsFor(prefs); defaults != nil {
+		options["trainingDefaults"] = defaults
+	}
+	c.JSON(200, options)
 }
 func (s service) input(c *gin.Context) (request, bool) {
 	var in request
@@ -102,6 +111,20 @@ func (s service) input(c *gin.Context) (request, bool) {
 	} else if s.model.key == "" {
 		fail(c, 503, "Live AI is not connected.")
 		return in, false
+	}
+
+	// Consent applies only to the saved preferences shown for this request.
+	if in.TrainingRevision != "" {
+		prefs, err := s.preferences(c)
+		if err != nil {
+			fail(c, 500, "Could not load your training preferences.")
+			return in, false
+		}
+		if prefs.Revision() != in.TrainingRevision {
+			fail(c, 409, "Training preferences changed. Reopen the planner to use your latest preferences or edit your request to turn them off.")
+			return in, false
+		}
+		in.preferences = prefs
 	}
 	return in, true
 }
@@ -132,9 +155,17 @@ func (s service) interpret(c *gin.Context) {
 	if in.Example {
 		p = constraints{30, "Upper body", []string{"dumbbells", "bench"}}
 	} else {
-		err = s.model.generate(c.Request.Context(),
-			"Interpret the user's strength-workout request. Return JSON with minutes (integer 5–180, default 30), focus (one of the supplied focuses), and equipment (array of exact supplied names). Include only equipment the user has. Assume no equipment if unspecified. The user reviews these values.",
+		instruction := "Interpret the user's strength-workout request. Return JSON with minutes (integer 5–180), focus (one of the supplied focuses), and equipment (array of exact supplied names). Include only equipment the user has. "
+		if in.TrainingRevision != "" {
+			instruction += "Use null for omitted minutes or equipment. If the user explicitly asks for bodyweight only or no equipment, return an empty array for equipment."
+		} else {
+			instruction += "Default to 30 minutes and no equipment if unspecified."
+		}
+		err = s.model.generate(c.Request.Context(), instruction,
 			gin.H{"request": in.Prompt, "focuses": focuses, "equipment": available}, &p)
+		if in.TrainingRevision != "" {
+			p.applyDefaults(in.preferences)
+		}
 	}
 	if err != nil || !p.valid(available) {
 		fail(c, 502, "Could not interpret this request. Try rephrasing it.")
@@ -177,9 +208,9 @@ func validate(d draft, choices []exercise, p constraints) bool {
 	}
 	return minutes(d.Exercises) <= p.Minutes
 }
-func exampleDraft(choices []exercise, p constraints) draft {
+func exampleDraft(choices []exercise, p constraints, favorites []string) draft {
 	d := draft{Name: p.Focus + " workout"}
-	preferred := []string{"dumbbell-bench-press", "one-arm-dumbbell-row", "hammer-curl", "goblet-squat", "dumbbell-shoulder-press"}
+	preferred := slices.Concat(favorites, []string{"dumbbell-bench-press", "one-arm-dumbbell-row", "hammer-curl", "goblet-squat", "dumbbell-shoulder-press"})
 	ranked := slices.Clone(choices)
 	rank := func(slug string) int {
 		if i := slices.Index(preferred, slug); i >= 0 {
@@ -222,17 +253,18 @@ func (s service) createDraft(c *gin.Context) {
 		fail(c, 500, "Could not load exercises.")
 		return
 	}
+	choices, preferred := filterChoices(choices, in.preferences)
 	if len(choices) == 0 || p.Minutes < 6 {
 		fail(c, 422, "No strength workout fits these settings. Adjust your time, focus or equipment.")
 		return
 	}
 	var d draft
 	if in.Example {
-		d = exampleDraft(choices, p)
+		d = exampleDraft(choices, p, preferred)
 	} else {
 		err = s.model.generate(c.Request.Context(),
-			"Draft one strength routine using ONLY the listed slugs and reviewed constraints (these override the original request). Return JSON {name,exercises:[{slug,sets,repMin,repMax}]}. Use unique lifts, 1–8 working sets per lift, rep bounds 1–100. Estimated minutes = 3 + number of lifts + 2 * total working sets. Stay within the time budget. Prefer a balanced range of movements. Never prescribe a load.",
-			gin.H{"request": in.Prompt, "constraints": p, "choices": choices}, &d)
+			"Draft one strength routine using ONLY the listed slugs and reviewed constraints (these override the original request). Return JSON {name,exercises:[{slug,sets,repMin,repMax}]}. Use unique lifts, 1–8 working sets per lift, rep bounds 1–100. Estimated minutes = 3 + number of lifts + 2 * total working sets. Stay within the time budget. Prefer a balanced range of movements. Use any supplied goal, experience and preferred lifts when consistent with the request and constraints. Never prescribe a load.",
+			draftInput(in.Prompt, p, choices, preferred, in.preferences), &d)
 	}
 	if err != nil || !validate(d, choices, p) {
 		fail(c, 502, "Could not produce a valid draft. Adjust the request or retry.")
